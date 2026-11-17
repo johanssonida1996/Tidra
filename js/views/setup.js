@@ -63,6 +63,15 @@ export function render(container, ctx) {
             }),
           })}
 
+          <div data-setup-code-field hidden>
+            ${field({
+              id: "setup-code",
+              label: "Installationskod",
+              help: "Koden du fick av den som lade upp Tidla.",
+              control: input({ id: "setup-code", name: "setupCode", iconName: "lock", autocomplete: "off", autocapitalize: "none", spellcheck: "false", help: true }),
+            })}
+          </div>
+
           <button type="submit" class="btn btn--primary btn--lg btn--block">Skapa konto</button>
         </form>
 
@@ -75,6 +84,12 @@ export function render(container, ctx) {
   bindPasswordToggles(container);
 
   const form = container.querySelector("[data-setup-form]");
+  // Servern kan kräva en installationskod så att ingen utomstående hinner skapa första kontot
+  let needsCode = false;
+  store.setupRequiresCode().then((required) => {
+    needsCode = required;
+    container.querySelector("[data-setup-code-field]").hidden = !required;
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     clearFormErrors(form);
@@ -86,6 +101,7 @@ export function render(container, ctx) {
     if (!value("name").trim()) fields.name = "Ange ditt namn.";
     if (!EMAIL_RE.test(value("email").trim())) fields.email = "Ange en giltig e-postadress.";
     if (value("password").length < MIN_PASSWORD_LENGTH) fields.password = `Lösenordet måste ha minst ${MIN_PASSWORD_LENGTH} tecken.`;
+    if (needsCode && !value("setupCode").trim()) fields.setupCode = "Ange installationskoden.";
     if (Object.keys(fields).length) {
       showFormErrors(form, { message: "Kontrollera de markerade fälten.", fields });
       return;
@@ -110,6 +126,7 @@ export function render(container, ctx) {
       await store.completeSetup({
         companyName: value("companyName"),
         admin: { name: value("name"), email: value("email"), password: value("password") },
+        setupCode: needsCode ? value("setupCode").trim() : undefined,
       });
       notify("Välkommen! Nu gör vi Tidla redo för dina medarbetare.");
       ctx.navigate("kom-igang");

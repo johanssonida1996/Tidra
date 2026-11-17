@@ -182,6 +182,19 @@ automatiskt vid start – se `migrate…`-funktionerna i `store.js`.
 
 ## Fas 2: PHP/MySQL på one.com
 
+**Status:** steg 1–4 är klara – databas, inloggning på servern (`password_hash`, sessionscookie), första start,
+anställda, inställningar, kunder, projekt, projektdokument, tidrader, frånvaro, granskning, månadslås, material och gallring. Säkerhetskopior tas av databasen (phpMyAdmin) i stället för i appen. Dokument ligger som filer i api/data/files/ (kräver att PHP tillåter uppladdning upp till 20 MB – se api/.htaccess och api/.user.ini).
+
+- `api/` – PHP-API:et. En ingång (`api/index.php?r=<väg>`), samma felkoder som `StoreError`. Tabellerna skapas
+  automatiskt vid första anropet. `api/config.example.php` kopieras till `api/config.php` (ligger inte i git).
+- `js/store-api.js` – datalagret mot servern. `js/store-local.js` är det gamla localStorage-lagret. `js/store.js`
+  väljer vilket som gäller efter `BACKEND` i `js/config.js`.
+- `node scripts/build-one.mjs` (skriver också en `.htaccess` med cache-regler så att uppdateringar syns direkt) bygger `dist-one/tidla/` – allt som ska laddas upp till `/tidla/` på one.com, med
+  `BACKEND = "api"` och `DEMO_MODE = false`. GitHub Pages-versionen påverkas inte.
+- Lokalt: kopiera `api/config.php` med `driver => 'sqlite'` till `dist-one/tidla/api/` och kör
+  `php -S 127.0.0.1:8090 -t dist-one/tidla`.
+
+
 Alla vyer använder bara funktionerna i `js/store.js`. I fas 2 ersätts filens innehåll med `fetch()`-anrop mot ett API.
 Funktionsnamn, argument, returvärden och felkoder ska vara desamma. Fel returneras som
 `{ "code": "duplicate", "message": "…", "fields": { "customerNo": "…" } }` så att `store.js` kan kasta

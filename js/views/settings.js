@@ -14,6 +14,7 @@ import { ratesNeedCheck } from "../lib/reminders.js";
 import { OVERTIME_MODES, TIME_CATEGORIES, MATERIAL_LABELS, HOUR_STEPS, VEHICLE_RATES } from "../store.js";
 import { ADMIN } from "../routes.js";
 import { allowed } from "./guard.js";
+import { BACKEND } from "../config.js";
 
 const MODE_HELP = {
   both: "Medarbetaren väljer Övertid – komptid eller Övertid – lön.",
@@ -21,6 +22,9 @@ const MODE_HELP = {
   leave: "Bara Övertid – komptid visas.",
   off: "Övertid kan inte registreras.",
 };
+
+// Säkerhetskopia i webbläsaren behövs bara när datan ligger i webbläsaren. På servern tas kopior av databasen.
+const BROWSER_STORAGE = BACKEND === "local";
 
 const SECTIONS = [
   ["foretag", "Företag"],
@@ -32,7 +36,7 @@ const SECTIONS = [
   ["material", "Material"],
   ["sakerhetskopia", "Säkerhetskopia"],
   ["gallring", "Gallring"],
-];
+].filter(([id]) => BROWSER_STORAGE || id !== "sakerhetskopia");
 
 // Vad standardfordonen är (visas under namnet i listan)
 const VEHICLE_INFO = {
@@ -74,7 +78,7 @@ export async function render(container, ctx) {
       <section class="card card--lg stack" id="set-sec-fordon" aria-labelledby="set-vehicles" data-vehicles></section>
       <section class="card card--lg" id="set-sec-material" aria-labelledby="set-materials" data-materials></section>
       <div class="grid-2 settings-grid">
-        <section class="card card--lg stack" id="set-sec-sakerhetskopia" aria-labelledby="set-backup" data-backup></section>
+        ${BROWSER_STORAGE ? html`<section class="card card--lg stack" id="set-sec-sakerhetskopia" aria-labelledby="set-backup" data-backup></section>` : ""}
         <section class="card card--lg" id="set-sec-gallring" aria-labelledby="set-retention" data-retention></section>
       </div>
     `,
@@ -468,7 +472,7 @@ export async function render(container, ctx) {
     renderTypes();
     renderVehicles();
     renderMaterials();
-    renderBackup();
+    if (BROWSER_STORAGE) renderBackup();
     renderRetention();
   }
 

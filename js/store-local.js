@@ -1,5 +1,6 @@
 // ==========================================================================
-// Tidla – datalager (fas 1: localStorage)
+// Tidla – datalager i webbläsaren (localStorage). Används av testversionen på GitHub Pages och av testerna.
+// Servern (PHP/MySQL) har sin motsvarighet i store-api.js. store.js väljer vilken som gäller (js/config.js).
 //
 // DET HÄR ÄR DEN ENDA FILEN SOM FÅR RÖRA localStorage / sessionStorage.
 // I nästa fas byts innehållet ut mot fetch()-anrop till ett PHP/MySQL-API på one.com.
@@ -750,6 +751,11 @@ export async function confirmVehicleRates() {
 
 export async function needsSetup() {
   return all("users").length === 0;
+}
+
+// Servern kan kräva en installationskod för att skapa första kontot. Läget utan server gör det aldrig.
+export async function setupRequiresCode() {
+  return false;
 }
 
 // FAS 2: POST /api/setup – får bara lyckas när användartabellen är tom

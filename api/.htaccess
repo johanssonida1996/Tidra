@@ -1,0 +1,20 @@
+# Skyddar serverkoden: bara index.php ska gå att anropa utifrån
+<FilesMatch "^(?!index\.php$).+\.(php|sqlite|json|md)$">
+  Require all denied
+</FilesMatch>
+Options -Indexes
+
+# Tillåt filer upp till 20 MB (appens gräns). Webbhotellets standard är ofta bara 2 MB.
+<IfModule mod_php.c>
+  php_value upload_max_filesize 22M
+  php_value post_max_size 64M
+  php_value max_file_uploads 20
+</IfModule>
+<IfModule mod_php8.c>
+  php_value upload_max_filesize 22M
+  php_value post_max_size 64M
+  php_value max_file_uploads 20
+</IfModule>
+<FilesMatch "^\.user\.ini$">
+  Require all denied
+</FilesMatch>

@@ -12,3 +12,9 @@ tidla-logotyp/
 # Playwright
 test-results/
 playwright-report/
+
+# Server (api/): hemligheter och lokal databas
+api/config.php
+api/data/*
+!api/data/.htaccess
+dist-one/

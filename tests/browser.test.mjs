@@ -705,7 +705,8 @@ async function timeTests(browser) {
     check((await page.getByLabel("Milersättning").locator("option:checked").textContent()) === "Inget fordon", "Ett fordon är förvalt");
     check(!(await page.getByLabel("Debiteras kunden").isChecked()), "Restid ska inte debiteras som förval");
     await page.getByLabel("Milersättning").selectOption({ label: "Firmabil" });
-    check(await page.getByLabel("Firmabil registreras som").isVisible(), "Grund för firmabil saknas");
+    // Etiketten är kort ("Registreras som") så att den inte bryts till två rader och trycker ner rutan
+    check(await page.getByLabel("Registreras som").isVisible(), "Grund för firmabil saknas");
     check(!(await page.getByLabel("Körda kilometer").count()), "Kilometer ska vara dolt för bil per dag");
     await page.getByLabel("Milersättning").selectOption({ label: "Privat bil" });
     await page.getByLabel("Körda kilometer").fill("34");

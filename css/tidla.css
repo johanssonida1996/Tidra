@@ -387,6 +387,14 @@ a:hover {
   box-shadow: var(--focus-btn);
 }
 
+/* Rubriken får fokus vid sidbyte (så att skärmläsare vet var man är). Den är inget att trycka på, så ingen ram
+   – Safari på iPhone visar annars en rosa ruta runt rubriken när man byter flik. */
+:where(h1, h2)[tabindex="-1"]:focus,
+:where(h1, h2)[tabindex="-1"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .num {
   font-variant-numeric: tabular-nums;
 }
@@ -1178,6 +1186,15 @@ button.row {
   }
 }
 
+/* Smal mobil: Godkänn och Neka får en egen rad, vänsterställd i linje med texten och statusmärket
+   (högerställda hamnade de i otakt med resten av raden). */
+@media (max-width: 480px) {
+  .row--wrap.row--compact .row__actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+}
+
 @media (min-width: 861px) {
   .row__actions {
     width: auto;
@@ -1257,7 +1274,7 @@ button.row {
 .page-head__text {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .eyebrow {
@@ -1428,6 +1445,15 @@ button.row {
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--surface);
+}
+
+/* "8,0 av 8,0 h": båda delarna på samma baslinje med ett fast avstånd emellan */
+.today-card__sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-body);
 }
 
 .today-card__value {
@@ -2555,6 +2581,32 @@ a.quick {
   transform: rotate(180deg);
 }
 
+/* Mobil: veckonamn och pil överst, datum under, timmar sist – allt vänsterjusterat och med samma indrag.
+   (Tidigare hamnade timmarna högerjusterade på en egen rad under datumet.) */
+@media (max-width: 860px) {
+  .week__toggle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name chevron"
+      "dates dates"
+      "sum sum";
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    padding-block: var(--space-3);
+  }
+
+  .week__name { grid-area: name; }
+  .week__dates { grid-area: dates; }
+  .week__sum { grid-area: sum; margin-left: 0; margin-top: var(--space-1); }
+  .week__toggle > .trip__chevron { grid-area: chevron; display: inline-flex; }
+
+  /* Statusmärket (Väntar på granskning) får samma indrag som knapparna */
+  .week__actions {
+    padding: 0 var(--space-4) var(--space-3);
+  }
+}
+
 .week__actions {
   display: flex;
   flex-wrap: wrap;
@@ -2734,8 +2786,8 @@ a.quick {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
+  width: var(--guide-marker, 36px);
+  height: var(--guide-marker, 36px);
   border-radius: 50%;
   background: var(--info-soft);
   color: var(--on-info-soft);
@@ -2785,9 +2837,9 @@ a.quick {
   color: var(--text-muted);
 }
 
-/* I mobilen hamnar knappen på egen rad under texten */
+/* I mobilen hamnar knappen på egen rad under texten – med exakt samma indrag som texten (markering + mellanrum) */
 .guide__action {
-  margin-left: 50px;
+  margin-left: calc(var(--guide-marker, 36px) + var(--space-4));
 }
 
 @media (min-width: 861px) {

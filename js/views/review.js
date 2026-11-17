@@ -427,7 +427,7 @@ export async function render(container, ctx) {
                         <button type="button" class="btn btn--text btn--text-danger btn--sm" data-reject-week="${key}">Neka</button>
                       </span>`
                     : weekRows.length
-                      ? weekStatus(weekRows, locked)
+                      ? html`<span class="week__actions">${weekStatus(weekRows, locked)}</span>`
                       : ""}
                 </div>
                 <div class="week__rows" id="rv-week-${key.replace("|", "-")}" ${open ? "" : raw("hidden")}>

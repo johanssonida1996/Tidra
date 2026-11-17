@@ -11,6 +11,7 @@ import { ALL } from "../routes.js";
 import { isAdmin } from "../auth.js";
 import { renderEmployeeGuide } from "./getting-started-employee.js";
 import { allowed } from "./guard.js";
+import { BACKEND } from "../config.js";
 import { ratesNeedCheck } from "../lib/reminders.js";
 import { projectsOn } from "../lib/place.js";
 
@@ -168,11 +169,13 @@ export async function render(container, ctx) {
         </section>
       </div>
 
-      ${callout(
-        html`<strong>Ta säkerhetskopior.</strong> Tills vidare sparas allt i den här webbläsaren. Exportera en säkerhetskopia
-          regelbundet under <a href="#/installningar">Inställningar</a> – om webbläsarens data rensas försvinner annars allt.`,
-        { variant: "pink", iconName: "alert" },
-      )}
+      ${BACKEND === "local"
+        ? callout(
+            html`<strong>Ta säkerhetskopior.</strong> Tills vidare sparas allt i den här webbläsaren. Exportera en säkerhetskopia
+              regelbundet under <a href="#/installningar">Inställningar</a> – om webbläsarens data rensas försvinner annars allt.`,
+            { variant: "pink", iconName: "alert" },
+          )
+        : ""}
     `,
   );
 }

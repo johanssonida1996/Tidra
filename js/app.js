@@ -53,9 +53,14 @@ async function route() {
   const token = ++renderCount;
   const { name, params } = parseHash();
   const definition = ROUTES[name];
+  // Efter att menyn har ritats visas ett fel inne i sidan, så att man kan ta sig vidare
+  let container = root;
+  let shellRendered = false;
 
   try {
-    const [session, setupNeeded] = await Promise.all([store.getSession(), store.needsSetup()]);
+    // Om någon är inloggad finns företaget redan – då behövs inte frågan om första start
+    const session = await store.getSession();
+    const setupNeeded = session ? false : await store.needsSetup();
     const target = resolveRedirect(name, definition, session, setupNeeded);
     if (target) return redirect(target);
 
@@ -78,11 +83,11 @@ async function route() {
       refresh: route,
     };
 
-    let container = root;
     if (definition.bare) {
       root.innerHTML = "";
     } else {
       container = renderShell(root, { ...ctx, onLogout: () => navigate("login") });
+      shellRendered = true;
     }
 
     // Rollskydd i routern – vyerna kontrollerar också själva, och store.js en tredje gång
@@ -112,6 +117,20 @@ async function route() {
   } catch (error) {
     if (error?.code === "unauthenticated") return redirect("login");
     console.error(error);
+    if (token !== renderCount) return; // en nyare navigering har tagit över
+    if (shellRendered) {
+      setHTML(
+        container,
+        html`<div class="stack">${emptyState({
+          iconName: "alert",
+          title: "Något gick fel",
+          text: error?.message || "Försök igen om en stund.",
+          action: html`<button type="button" class="btn btn--primary" data-retry>Försök igen</button>`,
+        })}</div>`,
+      );
+      container.querySelector("[data-retry]")?.addEventListener("click", route);
+      return;
+    }
     setHTML(
       root,
       html`<div class="auth__panel"><div class="auth__box">${emptyState({

@@ -308,7 +308,7 @@ export async function render(container, ctx) {
         <div class="today-card">
           <div class="split">
             <strong>${isToday ? "Idag" : formatShort(state.date)}</strong>
-            <span class="text-muted"><span class="today-card__value">${formatHours(sum)}</span> av ${formatHoursUnit(planned)}</span>
+            <span class="today-card__sum"><span class="today-card__value">${formatHours(sum)}</span><span>av ${formatHoursUnit(planned)}</span></span>
           </div>
           ${overtime ? html`<span class="text-small text-muted">+ ${formatHoursUnit(overtime)} övertid</span>` : ""}
           ${progressBar(sum, planned)}
@@ -731,7 +731,7 @@ export async function render(container, ctx) {
                     ${showBasis
                       ? field({
                           id: "time-basis",
-                          label: `${vehicle.name} registreras som`,
+                          label: "Registreras som",
                           control: select({
                             id: "time-basis",
                             name: "vehicleBasis",
@@ -785,7 +785,11 @@ export async function render(container, ctx) {
     const f = state.form;
     const hours = parseHours($("#time-hours")?.value) ?? 0;
     const excess = roundToStep(hours - remainingSchedule(), 0.01);
-    const show = !state.editing && !state.locked && typeById(f.timeTypeId)?.category === "work" && allowedOvertime.length && excess > 0;
+    // Övertid hjälper inte när dagen ändå skulle gå över 24 timmar – då visas bara felet
+    const travelNow = parseHours($("#time-travel")?.value) ?? 0;
+    const withinDay = daySum() + hours + travelNow <= 24;
+    const show =
+      !state.editing && !state.locked && typeById(f.timeTypeId)?.category === "work" && allowedOvertime.length && excess > 0 && withinDay;
     if (!show) {
       setHTML(hint, "");
       return;
