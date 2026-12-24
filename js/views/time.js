@@ -1,5 +1,6 @@
 // Lägg till tid – designen 3-lagg-till-tid-dator / 5-lagg-till-tid-mobil.
-// Samma vy för medarbetare och admin (admin rapporterar egen tid).
+// Samma vy för medarbetare och admin. Admin rapporterar egen tid, och kan välja en anställd för att lägga in
+// eller ändra tid åt dem (adressen #/tid/datum/anställd/rad). Admins ändringar i andras tid blir godkända direkt.
 // Dator: datumväljare ‹ Idag · tor 24 sep ›, formulär till vänster, Dagens tid och Snabbval till höger.
 // Mobil: veckoremsa mån–fre, kortet "Idag x av y h", formuläret i en kolumn.
 //
@@ -17,8 +18,9 @@ import {
   formatShort, formatLong, formatLongLower, formatDayShort, dayOfMonth, isValidISODate,
 } from "../lib/dates.js";
 import {
-  parseHours, formatHours, formatHoursUnit, formatInteger, clamp, roundToStep, firstName, plural, formatQuantity, formatAmount,
+  parseHours, formatHours, formatHoursUnit, formatInteger, clamp, roundToStep, firstName, plural, formatQuantity, formatAmount, possessive,
 } from "../lib/format.js";
+import { changeNote } from "../lib/changes.js";
 import {
   field, input, select, textarea, statusPill, emptyState, callout, confirmDialog, notify,
   showFormErrors, clearFormErrors, setBusy,
@@ -52,6 +54,8 @@ export async function render(container, ctx) {
 
   const me = ctx.user;
   const settings = ctx.settings;
+  // Admin kan arbeta med en anställds tid. Alla andra arbetar alltid med sin egen.
+  const staff = isAdmin(me) ? (await store.listUsers()).filter((u) => u.id !== me.id) : [];
   const step = settings.hourStep || 0.5;
   const vehicles = settings.vehicleTypes.filter((v) => !v.hidden);
   const timeTypes = settings.timeTypes;
@@ -112,10 +116,12 @@ export async function render(container, ctx) {
 
   const state = {
     date: isValidISODate(ctx.params[0]) ? ctx.params[0] : today(),
+    userId: staff.some((u) => u.id === ctx.params[1]) ? ctx.params[1] : me.id, // vems tid som visas
     weekEntries: [],
     locked: false,
     lastEntry: null,
     editing: null,
+    editDate: null, // dagen raden som redigeras ska sparas på (kan flyttas till en annan dag)
     workOpen: true,
     tripOpen: false,
     tripTouched: false, // användaren har själv öppnat eller stängt Resa
@@ -154,6 +160,12 @@ export async function render(container, ctx) {
   const projectById = (id) => allProjects.find((p) => p.id === id) ?? projects.find((p) => p.id === id);
   const customerById = (id) => allCustomers.find((c) => c.id === id);
   const vehicleById = (id) => settings.vehicleTypes.find((v) => v.id === id);
+  // Den som tiden gäller: jag själv, eller en anställd som admin har valt
+  const subject = () => staff.find((u) => u.id === state.userId) ?? me;
+  const isOther = () => state.userId !== me.id;
+  // Datumet formuläret sparar på: den valda dagen, eller – när en rad redigeras – dagen raden flyttas till
+  const entryDate = () => (state.editing ? state.editDate ?? state.editing.date : state.date);
+  const hashFor = (date) => `#/tid/${date}${isOther() ? `/${state.userId}` : ""}`;
   const dayEntries = (date = state.date) => state.weekEntries.filter((e) => e.date === date);
   const isOvertime = (e) => isOvertimeType(e.timeTypeId);
   // Tid som räknas mot schemat: arbete och frånvaro, restid om admin har valt det. Övertid räknas för sig.
@@ -163,7 +175,7 @@ export async function render(container, ctx) {
   const scheduleSum = (date = state.date) => dayEntries(date).reduce((sum, e) => sum + scheduleHours(e), 0);
   const overtimeSum = (date = state.date) => dayEntries(date).filter(isOvertime).reduce((sum, e) => sum + e.hours, 0);
   // Schemat som gällde den dagen (eget schema i perioder, annars företagets arbetstid)
-  const scheduled = (date = state.date) => weekOn(me, date, settings.workWeek)[weekdayKey(date)] ?? 0;
+  const scheduled = (date = state.date) => weekOn(subject(), date, settings.workWeek)[weekdayKey(date)] ?? 0;
 
   // Kvar av schemat (utom raden som redigeras)
   function remainingSchedule() {
@@ -178,18 +190,19 @@ export async function render(container, ctx) {
 
   async function load() {
     const monday = startOfWeek(state.date);
+    const other = isOther();
     const [weekEntries, locks, lastEntry] = await Promise.all([
-      store.listEntries({ userId: me.id, from: monday, to: addDays(monday, 6) }),
-      store.listMonthLocks({ month: monthOf(state.date), userId: me.id }),
-      store.getLastEntryBefore(state.date),
+      store.listEntries({ userId: state.userId, from: monday, to: addDays(monday, 6) }),
+      store.listMonthLocks({ month: monthOf(state.date), userId: state.userId }),
+      store.getLastEntryBefore(state.date, other ? state.userId : undefined),
     ]);
     state.weekEntries = weekEntries;
-    state.rejected = await store.listEntries({ userId: me.id, status: "rejected" });
+    // Nekade rader att rätta gäller bara den som är inloggad
+    state.rejected = other ? [] : await store.listEntries({ userId: me.id, status: "rejected" });
     state.locked = locks.length > 0;
     state.lastEntry = lastEntry;
-    if (materials.enabled) {
-      state.dayMaterials = await store.listMaterials({ userId: me.id, date: state.date });
-    }
+    // Material från lagret hör till den inloggade och hanteras inte åt andra
+    state.dayMaterials = materials.enabled && !other ? await store.listMaterials({ userId: me.id, date: state.date }) : [];
   }
 
   /* ---------- Skelett ---------- */
@@ -209,6 +222,7 @@ export async function render(container, ctx) {
         <div class="only-desktop" data-datenav></div>
       </div>
 
+      <div data-staff></div>
       <div data-rejected></div>
 
       <div class="only-mobile stack stack--m" data-mobile-day></div>
@@ -234,12 +248,53 @@ export async function render(container, ctx) {
   // focusLabel: aria-label på knappen som ska få fokus igen efter omritningen
   function setDate(date, focusLabel = null) {
     if (!isValidISODate(date) || date === state.date) return;
+    // Att byta dag avbryter redigeringen – säg det, och att flytta en rad görs med datumet i formuläret
+    if (state.editing) notify("Redigeringen avbröts. Vill du flytta en rad till en annan dag? Ändra datumet i formuläret när du redigerar.");
     state.date = date;
     state.editing = null;
     state.form = { ...state.form, hours: null, comment: "", to: "" };
     state.tripTouched = false;
-    history.replaceState(null, "", `#/tid/${date}`);
+    history.replaceState(null, "", hashFor(date));
     refresh({ focusLabel });
+  }
+
+  // Admin: välj vems tid man lägger in eller ändrar
+  function renderStaff() {
+    const host = $("[data-staff]");
+    if (!staff.length) return;
+    const options = [
+      { value: me.id, label: `Jag (${me.name})` },
+      ...staff.filter((u) => u.status !== "inactive" || u.id === state.userId).map((u) => ({ value: u.id, label: u.name })),
+    ];
+    setHTML(
+      host,
+      html`<div class="card stack stack--s staff-picker">
+        ${field({
+          id: "time-user",
+          label: "Tid för",
+          help: isOther() ? "" : "Välj en anställd för att lägga in eller ändra deras tid.",
+          control: select({ id: "time-user", name: "userId", value: state.userId, options, help: !isOther() }),
+        })}
+        ${isOther()
+          ? callout(
+              html`<strong>Du arbetar med ${possessive(subject().name)} tid.</strong> Det du sparar blir godkänt direkt och går att ändra eller ta bort.`,
+              { iconName: "info" },
+            )
+          : ""}
+      </div>`,
+    );
+  }
+
+  function setUser(userId) {
+    if (userId === state.userId || (userId !== me.id && !staff.some((u) => u.id === userId))) return;
+    state.userId = userId;
+    state.editing = null;
+    state.form = emptyForm();
+    state.dirty = false;
+    state.tripTouched = false;
+    state.material = emptyMaterial();
+    history.replaceState(null, "", hashFor(state.date));
+    refresh();
   }
 
   function renderDateNav() {
@@ -549,7 +604,7 @@ export async function render(container, ctx) {
     const tripLabel = travel.enabled ? "Resa" : "Milersättning";
     const addTripLabel = travel.enabled ? "Lägg till restid eller milersättning" : "Lägg till milersättning";
     // Material hör inte till tidraden – därför inte när en rad redigeras
-    const showMaterial = materials.enabled && !noPlace && !editing;
+    const showMaterial = materials.enabled && !noPlace && !editing && !isOther();
 
     setHTML(
       $("[data-form-card]"),
@@ -565,7 +620,8 @@ export async function render(container, ctx) {
           : ""}
         ${editing
           ? html`<div class="callout${editing.status === "rejected" ? " callout--error" : ""}"><span>${icon(editing.status === "rejected" ? "alert" : "edit", 18)}</span><div>
-              Du redigerar en registrering från ${formatLongLower(editing.date)}.
+              ${isOther() ? html`Du redigerar <strong>${possessive(subject().name)}</strong> tid från ${formatLongLower(editing.date)}.` : html`Du redigerar en registrering från ${formatLongLower(editing.date)}.`}
+              ${entryDate() !== editing.date ? html`<br /><strong>Flyttas till ${formatLongLower(entryDate())}</strong> när du sparar.` : ""}
               ${editing.status === "rejected" && editing.rejectReason ? html`<br /><strong>Nekad:</strong> ${editing.rejectReason}` : ""}
               <button type="button" class="link-btn" data-cancel-edit>Avbryt redigering</button></div></div>`
           : ""}
@@ -584,7 +640,7 @@ export async function render(container, ctx) {
         <div class="form-error" data-form-error role="alert" tabindex="-1" hidden></div>
 
         <fieldset class="fieldset form" ${state.locked ? raw("disabled") : ""}>
-          <legend class="visually-hidden">Registrering för ${formatLongLower(state.date)}</legend>
+          <legend class="visually-hidden">Registrering för ${formatLongLower(entryDate())}</legend>
           ${section({
             key: "work",
             open: state.workOpen,
@@ -605,13 +661,14 @@ export async function render(container, ctx) {
                     groups: typeGroups(f.timeTypeId),
                   }),
                 })}
-                <div class="field only-desktop">
+                <div class="field${editing ? "" : " only-desktop"}">
                   <label class="field__label" for="time-date">Datum</label>
                   <div class="field__control date-field">
                     <span class="field__icon">${icon("calendar", 18)}</span>
-                    <span class="input input--with-icon date-field__text" aria-hidden="true">${formatLong(state.date)}</span>
-                    <input class="date-field__input" id="time-date" name="date" type="date" value="${state.date}" data-date-picker />
+                    <span class="input input--with-icon date-field__text" aria-hidden="true">${formatLong(entryDate())}</span>
+                    <input class="date-field__input" id="time-date" name="date" type="date" value="${entryDate()}" data-date-picker />
                   </div>
+                  ${editing ? html`<div class="field__help">Ändra datumet för att flytta raden till en annan dag.</div>` : ""}
                 </div>
               </div>
 
@@ -907,7 +964,8 @@ export async function render(container, ctx) {
           ? html`<ul class="list">
               ${rows.map((e) => {
                 const { title } = describeEntry(e);
-                const editable = !state.locked && e.status !== "approved";
+                // Admin kan ändra godkänd tid åt andra – egna godkända rader är låsta för alla
+                const editable = !state.locked && (e.status !== "approved" || isOther());
                 const rowType = typeById(e.timeTypeId);
                 const travelText = e.travelHours
                   ? `Restid ${formatHoursUnit(e.travelHours)}${e.travelBillable ? " (debiteras)" : ""}`
@@ -926,6 +984,7 @@ export async function render(container, ctx) {
                     <span class="row__title">${title}</span>
                     ${meta ? html`<span class="row__meta">${meta}</span>` : ""}
                     ${e.status === "rejected" && e.rejectReason ? html`<span class="row__note">Nekad: ${e.rejectReason}</span>` : ""}
+                    ${e.changedByName ? html`<span class="row__note row__note--info">${changeNote(e)}</span>` : ""}
                   </span>
                   <span class="row__aside">
                     ${statusPill(e.status)}
@@ -1033,6 +1092,7 @@ export async function render(container, ctx) {
     renderMobileDay();
     renderToday();
     renderQuick();
+    renderStaff();
     // Resa öppnas automatiskt för den som brukar resa – om man inte själv har valt
     if (!state.editing && !state.tripTouched) state.tripOpen = latestHadTrip() || hasTrip(state.form);
     renderForm();
@@ -1065,6 +1125,26 @@ export async function render(container, ctx) {
   }
 
   const hasTrip = (f) => Boolean(f.travelHours || f.vehicleTypeId);
+
+  // Öppnar en rad i formuläret för redigering
+  function startEdit(id) {
+    const entry = state.weekEntries.find((e) => e.id === id);
+    if (!entry) return;
+    state.editing = entry;
+    state.editDate = entry.date;
+    state.form = { ...formFromEntry(entry), comment: entry.comment }; state.dirty = false;
+    state.tripOpen = hasTrip(state.form);
+    state.workOpen = true;
+    renderForm();
+    renderList();
+    // Hoppa direkt till formuläret (överst finns orsaken om raden är nekad). En mjuk skrollning
+    // avbryts lätt i mobilen när listan ritas om, därför utan animation och efter omritningen.
+    requestAnimationFrame(() => {
+      const card = $("[data-form-card]");
+      window.scrollTo({ top: card.getBoundingClientRect().top + window.scrollY - 12, behavior: "auto" });
+      $("#time-hours").focus({ preventScroll: true });
+    });
+  }
 
   /* ---------- Spara ---------- */
 
@@ -1151,7 +1231,8 @@ export async function render(container, ctx) {
     }
 
     const base = {
-      date: state.date,
+      userId: isOther() ? state.userId : undefined,
+      date: entryDate(),
       projectId: noPlace ? null : f.projectId,
       customerId: noPlace ? null : f.customerId,
       comment: f.comment,
@@ -1204,6 +1285,12 @@ export async function render(container, ctx) {
       return;
     }
 
+    // En flyttad rad: visa dagen den hamnade på
+    const movedTo = wasEditing && entryDate() !== state.date ? entryDate() : null;
+    if (movedTo) {
+      state.date = movedTo;
+      history.replaceState(null, "", hashFor(movedTo));
+    }
     state.editing = null;
     state.form = emptyForm(); state.dirty = false;
     state.tripTouched = false;
@@ -1214,7 +1301,9 @@ export async function render(container, ctx) {
     }
     await refresh();
     if (withMaterial) updateBadges();
-    const message = wasEditing
+    const message = movedTo
+      ? `Raden är flyttad till ${formatLongLower(movedTo)}`
+      : wasEditing
       ? "Ändringen är sparad"
       : !withEntry
         ? `Sparat från lagret: ${materialText}`
@@ -1232,7 +1321,7 @@ export async function render(container, ctx) {
     const button = form.querySelector('button[type="submit"]');
     setBusy(button, true);
     try {
-      const { saved, skipped } = await store.saveAbsenceRange({ from: state.date, to: f.to, timeTypeId: f.timeTypeId, comment: f.comment });
+      const { saved, skipped } = await store.saveAbsenceRange({ from: state.date, to: f.to, timeTypeId: f.timeTypeId, comment: f.comment, userId: isOther() ? state.userId : undefined });
       state.form = emptyForm(); state.dirty = false;
       state.workOpen = true;
       await refresh();
@@ -1370,21 +1459,7 @@ export async function render(container, ctx) {
 
     const edit = target.closest("[data-edit]");
     if (edit) {
-      const entry = state.weekEntries.find((e) => e.id === edit.dataset.edit);
-      if (!entry) return;
-      state.editing = entry;
-      state.form = { ...formFromEntry(entry), comment: entry.comment }; state.dirty = false;
-      state.tripOpen = hasTrip(state.form);
-      state.workOpen = true;
-      renderForm();
-      renderList();
-      // Hoppa direkt till formuläret (överst finns orsaken om raden är nekad). En mjuk skrollning
-      // avbryts lätt i mobilen när listan ritas om, därför utan animation och efter omritningen.
-      requestAnimationFrame(() => {
-        const card = $("[data-form-card]");
-        window.scrollTo({ top: card.getBoundingClientRect().top + window.scrollY - 12, behavior: "auto" });
-        $("#time-hours").focus({ preventScroll: true });
-      });
+      startEdit(edit.dataset.edit);
       return;
     }
 
@@ -1414,11 +1489,35 @@ export async function render(container, ctx) {
     }
   });
 
-  container.addEventListener("change", (event) => {
+  container.addEventListener("change", async (event) => {
     const target = event.target;
     if (target.matches("[data-date-picker]")) {
       readForm();
+      // Datumet i formuläret flyttar raden som redigeras. Datumväljarna ovanför byter dag.
+      if (state.editing && target.closest("[data-time-form]")) {
+        if (isValidISODate(target.value)) {
+          state.dirty = true;
+          state.editDate = target.value;
+          rerenderForm();
+        }
+        return;
+      }
       setDate(target.value);
+      return;
+    }
+    if (target.matches("[data-staff] select")) {
+      if (state.dirty) {
+        const ok = await confirmDialog({
+          title: "Byta person?",
+          message: "Det du har fyllt i är inte sparat och försvinner.",
+          confirmLabel: "Byt person",
+        });
+        if (!ok) {
+          target.value = state.userId;
+          return;
+        }
+      }
+      setUser(target.value);
       return;
     }
     if (!target.closest("[data-time-form]")) return;
@@ -1466,7 +1565,7 @@ export async function render(container, ctx) {
       state.editing = null;
       state.form = { ...state.form, hours: null, to: "" };
       state.tripTouched = false;
-      history.replaceState(null, "", `#/tid/${now}`);
+      history.replaceState(null, "", hashFor(now));
     }
     await refresh();
     if (wasToday) notify(`Ny dag: idag är ${formatShort(now)}. Kontrollera datumet innan du sparar.`);
@@ -1490,6 +1589,8 @@ export async function render(container, ctx) {
   window.addEventListener("beforeunload", onBeforeUnload);
 
   await refresh();
+  // Länk från Granskning: #/tid/datum/anställd/rad öppnar raden för redigering
+  if (ctx.params[2]) startEdit(ctx.params[2]);
 
   return () => {
     clearInterval(dayTimer);

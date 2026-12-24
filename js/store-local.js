@@ -1362,26 +1362,38 @@ export async function listEntries(filter = {}) {
   );
 }
 
-// Senaste egna registreringen före ett datum (för "Samma som igår")
-export async function getLastEntryBefore(date) {
+// Vems tid det gäller. Bara admin får arbeta med någon annans tid.
+function entryOwner(me, userId) {
+  if (!userId || userId === me.id) return me;
+  if (me.role !== "admin") throw new StoreError("forbidden", "Du kan bara arbeta med din egen tid.");
+  const owner = all("users").find((u) => u.id === userId);
+  if (!owner) throw notFound("Den anställde");
+  return owner;
+}
+
+// Senaste registreringen före ett datum (för "Samma som igår") – egen, eller en anställds för admin
+export async function getLastEntryBefore(date, userId) {
   const me = requireUser();
-  const earlier = all("entries").filter((e) => e.userId === me.id && e.date < date);
+  const owner = entryOwner(me, userId);
+  const earlier = all("entries").filter((e) => e.userId === owner.id && e.date < date);
   if (!earlier.length) return null;
   const lastDate = earlier.reduce((max, e) => (e.date > max ? e.date : max), "");
   const sameDay = earlier.filter((e) => e.date === lastDate).sort((a, b) => b.createdAt - a.createdAt);
   return copy(sameDay[0]);
 }
 
-// Skapar eller ändrar en egen tidrad. Godkända rader och låsta månader går inte att ändra.
+// Skapar eller ändrar en tidrad. Godkända rader och låsta månader går inte att ändra.
+// Admin kan lägga in och ändra tid åt andra anställda (data.userId) – de raderna blir godkända direkt.
 export async function saveEntry(data) {
   const me = requireUser();
   const entries = all("entries");
   const existing = data.id ? entries.find((e) => e.id === data.id) : null;
   if (data.id && !existing) throw notFound("Registreringen");
+  const owner = entryOwner(me, existing ? existing.userId : data.userId);
+  const forOther = owner.id !== me.id;
   if (existing) {
-    if (existing.userId !== me.id) throw new StoreError("forbidden", "Du kan bara ändra dina egna registreringar.");
-    if (existing.status === "approved") throw new StoreError("locked", "Godkända registreringar är låsta.");
-    if (isMonthLocked(me.id, monthOf(existing.date))) throw lockedError();
+    if (existing.status === "approved" && !forOther) throw new StoreError("locked", "Godkända registreringar är låsta.");
+    if (isMonthLocked(owner.id, monthOf(existing.date))) throw lockedError();
   }
 
   const settings = settingsRecord();
@@ -1474,7 +1486,7 @@ export async function saveEntry(data) {
 
   const comment = text(errors, "comment", data.comment, { max: 500, label: "Kommentaren" });
 
-  if (!errors.date && isMonthLocked(me.id, monthOf(date))) throw lockedError();
+  if (!errors.date && isMonthLocked(owner.id, monthOf(date))) throw lockedError();
 
   if (!errors.hours && !errors.travelHours && hours + travelHours <= 0) {
     errors.hours = travel.enabled && timeType?.category !== "absence"
@@ -1485,7 +1497,7 @@ export async function saveEntry(data) {
   // Arbete och restid tillsammans får vara högst 24 timmar per dag
   if (!errors.date && !errors.hours && !errors.travelHours) {
     const dayTotal = entries
-      .filter((e) => e.userId === me.id && e.date === date && e.id !== data.id)
+      .filter((e) => e.userId === owner.id && e.date === date && e.id !== data.id)
       .reduce((sum, e) => sum + e.hours + (e.travelHours || 0), 0);
     if (dayTotal + hours + travelHours > 24) {
       const left = Math.max(0, 24 - dayTotal);
@@ -1496,7 +1508,7 @@ export async function saveEntry(data) {
 
   const now = Date.now();
   const record = {
-    userId: me.id,
+    userId: owner.id,
     date,
     hours,
     projectId,
@@ -1508,12 +1520,17 @@ export async function saveEntry(data) {
     vehicleBasis,
     km,
     comment,
-    // En ändrad nekad rad blir ett utkast igen
-    status: "draft",
+    // En ändrad nekad rad blir ett utkast igen. Admins ändringar i någon annans tid räknas som granskade.
+    status: forOther ? "approved" : "draft",
     rejectReason: "",
-    reviewedBy: null,
-    reviewedAt: null,
+    reviewedBy: forOther ? me.id : null,
+    reviewedAt: forOther ? now : null,
     updatedAt: now,
+    // Den anställde ska se att och hur admin har ändrat. En egen ändring nollställer markeringen.
+    changedByName: forOther ? me.name : null,
+    changedAt: forOther ? now : null,
+    prevHours: forOther && existing ? existing.hours + (existing.travelHours || 0) : null,
+    prevDate: forOther && existing && existing.date !== date ? existing.date : null,
   };
   if (existing) Object.assign(existing, record);
   else entries.push({ id: newId(), ...record, createdAt: now });
@@ -1526,8 +1543,10 @@ export async function saveEntry(data) {
 // Returnerar { saved: [rader], skipped: [datum som redan hade tid] }.
 const MAX_ABSENCE_DAYS = 62;
 
-export async function saveAbsenceRange({ from, to, timeTypeId, comment = "" }) {
+export async function saveAbsenceRange({ from, to, timeTypeId, comment = "", userId }) {
   const me = requireUser();
+  const owner = entryOwner(me, userId);
+  const forOther = owner.id !== me.id;
   const settings = settingsRecord();
   const errors = {};
   if (!isValidISODate(from)) errors.date = "Välj ett giltigt datum.";
@@ -1543,14 +1562,14 @@ export async function saveAbsenceRange({ from, to, timeTypeId, comment = "" }) {
     dates.push(date);
     if (dates.length > MAX_ABSENCE_DAYS) throw new StoreError("validation", `Högst ${MAX_ABSENCE_DAYS} dagar åt gången.`, { to: `Högst ${MAX_ABSENCE_DAYS} dagar åt gången.` });
   }
-  const hoursOn = (date) => scheduleOn(me, date, settings)[weekdayKey(date)] ?? 0;
+  const hoursOn = (date) => scheduleOn(owner, date, settings)[weekdayKey(date)] ?? 0;
   const entries = all("entries");
   const workDays = dates.filter((date) => hoursOn(date) > 0);
   if (!workDays.length) {
     throw new StoreError("validation", "Det finns inga arbetsdagar enligt schemat i perioden.", { to: "Inga arbetsdagar enligt schemat." });
   }
-  if (workDays.some((date) => isMonthLocked(me.id, monthOf(date)))) throw lockedError();
-  const skipped = workDays.filter((date) => entries.some((e) => e.userId === me.id && e.date === date));
+  if (workDays.some((date) => isMonthLocked(owner.id, monthOf(date)))) throw lockedError();
+  const skipped = workDays.filter((date) => entries.some((e) => e.userId === owner.id && e.date === date));
   const toSave = workDays.filter((date) => !skipped.includes(date));
   if (!toSave.length) {
     throw new StoreError("validation", "Alla arbetsdagar i perioden har redan registreringar.", { to: "Alla dagar har redan tid." });
@@ -1559,7 +1578,7 @@ export async function saveAbsenceRange({ from, to, timeTypeId, comment = "" }) {
   const now = Date.now();
   const saved = toSave.map((date) => ({
     id: newId(),
-    userId: me.id,
+    userId: owner.id,
     date,
     hours: hoursOn(date),
     projectId: null,
@@ -1571,10 +1590,14 @@ export async function saveAbsenceRange({ from, to, timeTypeId, comment = "" }) {
     vehicleBasis: null,
     km: 0,
     comment: cleanComment,
-    status: "draft",
+    status: forOther ? "approved" : "draft",
     rejectReason: "",
-    reviewedBy: null,
-    reviewedAt: null,
+    reviewedBy: forOther ? me.id : null,
+    reviewedAt: forOther ? now : null,
+    changedByName: forOther ? me.name : null,
+    changedAt: forOther ? now : null,
+    prevHours: null,
+    prevDate: null,
     createdAt: now,
     updatedAt: now,
   }));
@@ -1587,9 +1610,10 @@ export async function deleteEntry(id) {
   const entries = all("entries");
   const entry = entries.find((e) => e.id === id);
   if (!entry) throw notFound("Registreringen");
-  if (entry.userId !== me.id) throw new StoreError("forbidden", "Du kan bara ta bort dina egna registreringar.");
-  if (entry.status === "approved") throw new StoreError("locked", "Godkända registreringar är låsta.");
-  if (isMonthLocked(me.id, monthOf(entry.date))) throw lockedError();
+  const forOther = entry.userId !== me.id;
+  if (forOther && me.role !== "admin") throw new StoreError("forbidden", "Du kan bara ta bort dina egna registreringar.");
+  if (entry.status === "approved" && !forOther) throw new StoreError("locked", "Godkända registreringar är låsta.");
+  if (isMonthLocked(entry.userId, monthOf(entry.date))) throw lockedError();
   write("entries", entries.filter((e) => e.id !== id));
 }
 

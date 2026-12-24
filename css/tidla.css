@@ -1099,6 +1099,11 @@ button.row {
   color: var(--danger);
 }
 
+/* Information, inte fel: t.ex. "Ändrad av admin, tidigare 8,5 h" */
+.row__note--info {
+  color: var(--text-muted);
+}
+
 .row__aside {
   display: flex;
   align-items: center;

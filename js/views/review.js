@@ -21,6 +21,7 @@ import { allowed } from "./guard.js";
 import { placeOf, placeLabel, projectsOn } from "../lib/place.js";
 import { ratesNeedCheck } from "../lib/reminders.js";
 import { weekOn } from "../lib/schedule.js";
+import { changeNote } from "../lib/changes.js";
 
 const STATUS_FILTERS = [
   { value: "", label: "Alla" },
@@ -308,6 +309,7 @@ export async function render(container, ctx) {
         <span class="row__title">${title}</span>
         <span class="row__meta">${meta}</span>
         ${e.status === "rejected" && e.rejectReason ? html`<span class="row__note">Nekad: ${e.rejectReason}</span>` : ""}
+        ${e.changedByName ? html`<span class="row__note row__note--info">${changeNote(e)}</span>` : ""}
       </span>
       <span class="row__aside">
         ${locked && e.status === "draft"
@@ -319,6 +321,7 @@ export async function render(container, ctx) {
       </span>
       ${canReview
         ? html`<span class="row__actions row__actions--end">
+            <a class="btn btn--text btn--sm" href="#/tid/${e.date}/${e.userId}/${e.id}" aria-label="Ändra ${title} ${formatShort(e.date)}">${icon("edit", 16)}Ändra</a>
             ${e.status !== "approved"
               ? html`<button type="button" class="btn btn--secondary btn--sm" data-approve="${e.id}" aria-label="Godkänn ${title} ${formatShort(e.date)}">${icon("check", 16)}Godkänn</button>`
               : ""}
@@ -329,6 +332,12 @@ export async function render(container, ctx) {
         : ""}
     </li>`;
   }
+
+  // Datumet "Lägg till tid" öppnar på: idag i den pågående månaden, annars månadens första dag
+  const addTimeDate = () => {
+    const { from, to } = monthRange(state.month);
+    return today() >= from && today() <= to ? today() : from;
+  };
 
   function renderPeople() {
     const rows = filtered();
@@ -369,6 +378,9 @@ export async function render(container, ctx) {
             </div>
             <div class="person__actions">
               ${locked ? pill("Månaden klar", "done", "lock") : ""}
+              ${admin && !locked
+                ? html`<a class="btn btn--secondary btn--sm" href="#/tid/${addTimeDate()}/${user.id}">${icon("plus", 16)}Lägg till tid</a>`
+                : ""}
               ${admin
                 ? locked
                   ? html`<button type="button" class="btn btn--secondary btn--sm" data-unlock="${user.id}">${icon("unlock", 16)}Lås upp</button>`

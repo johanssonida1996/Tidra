@@ -120,3 +120,9 @@ export function formatQuantity(quantity, unit) {
   const word = Number(quantity) > 1 && UNIT_PLURALS[plain] ? UNIT_PLURALS[plain] : name;
   return `${number} ${word}`.trim();
 }
+
+// "Test Snickares" – genitiv utan extra s efter s, x och z ("Lars", "Max")
+export function possessive(name) {
+  const text = String(name || "").trim();
+  return /[sxz]$/i.test(text) ? text : `${text}s`;
+}

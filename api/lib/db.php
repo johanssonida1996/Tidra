@@ -146,6 +146,7 @@ function ensure_schema(PDO $pdo, bool $sqlite): void
         handled_at BIGINT NULL,
         created_at BIGINT NOT NULL
     )$engine");
+    ensure_entry_columns($pdo, $sqlite);
     // Index gör sökningarna snabba när det finns många rader. Misslyckas de är det ofarligt – bara långsammare.
     foreach (['entries_user_date ON entries (user_id, entry_date)', 'entries_project ON entries (project_id)'] as $index) {
         try {
@@ -153,6 +154,26 @@ function ensure_schema(PDO $pdo, bool $sqlite): void
         } catch (PDOException $e) {
             /* Äldre MySQL saknar IF NOT EXISTS för index – då finns indexet redan eller så klarar vi oss utan */
         }
+    }
+}
+
+// Spårning av admins ändringar i andras tid. Äldre databaser får kolumnerna första gången de används.
+function ensure_entry_columns(PDO $pdo, bool $sqlite): void
+{
+    $have = [];
+    if ($sqlite) {
+        foreach ($pdo->query('PRAGMA table_info(entries)') as $c) $have[] = $c['name'];
+    } else {
+        foreach ($pdo->query('SHOW COLUMNS FROM entries') as $c) $have[] = $c['Field'];
+    }
+    $wanted = [
+        'changed_by_name' => 'VARCHAR(120) NULL',
+        'changed_at' => 'BIGINT NULL',
+        'prev_hours' => 'DOUBLE NULL',
+        'prev_date' => 'VARCHAR(10) NULL',
+    ];
+    foreach ($wanted as $name => $type) {
+        if (!in_array($name, $have, true)) $pdo->exec("ALTER TABLE entries ADD COLUMN $name $type");
     }
 }
 

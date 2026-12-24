@@ -306,7 +306,14 @@ await test("admin godkänner och nekar, medarbetaren kan inte ändra godkänt", 
   assert.equal(await store.approveEntries([entry.id]), 1);
   const other = all.find((e) => e.id !== entry.id);
   await store.rejectEntries([other.id], "Fel projekt");
-  await rejects(store.saveEntry({ ...entry, hours: 3 }), "forbidden");
+  // Admin får ändra en anställds rad (även godkänd) – den blir godkänd och märkt med vem som ändrade och vad som gällde förut
+  const touched = await store.saveEntry({ ...entry, hours: 3 });
+  assert.equal(touched.userId, employee.id);
+  assert.equal(touched.status, "approved");
+  assert.equal(touched.changedByName, "Anna Admin");
+  assert.equal(touched.prevHours, entry.hours + (entry.travelHours || 0));
+  assert.equal(touched.prevDate, null);
+  await store.saveEntry({ ...touched, hours: entry.hours }); // tillbaka, så att resten av testerna ser samma data
 
   await store.logout();
   await store.login("maja@example.se", "nyttlosen1");
@@ -737,6 +744,61 @@ await test("milersättning: påminnelse när beloppen gäller ett tidigare år",
   await store.confirmVehicleRates();
   const confirmed = (await store.getSettings()).vehicleTypes;
   assert.ok(confirmed.filter((v) => v.ratePerMil !== null).every((v) => v.rateYear >= Number(store.VEHICLE_RATES.year)));
+});
+
+console.log("Admin lägger in och ändrar tid åt anställda");
+
+await test("admin lägger in, flyttar och tar bort en anställds tid – med spår för den anställde", async () => {
+  await store.logout();
+  await store.login("anna@example.se", "hemligt123");
+  const added = await store.saveEntry({ userId: employee.id, date: "2026-11-09", hours: 8.5, projectId: project.id });
+  assert.equal(added.userId, employee.id);
+  assert.equal(added.status, "approved");
+  assert.equal(added.changedByName, "Anna Admin");
+  assert.equal(added.prevHours, null);
+  // Flytta till en annan dag och ändra timmarna: raden flyttas, den blir inte dubbel
+  const moved = await store.saveEntry({ id: added.id, date: "2026-11-10", hours: 7.5, projectId: project.id });
+  assert.equal(moved.id, added.id);
+  assert.equal(moved.date, "2026-11-10");
+  assert.equal(moved.userId, employee.id);
+  assert.equal(moved.prevHours, 8.5);
+  assert.equal(moved.prevDate, "2026-11-09");
+  assert.equal((await store.listEntries({ userId: employee.id, from: "2026-11-09", to: "2026-11-10" })).length, 1);
+  // Admins egna rader påverkas inte
+  assert.equal((await store.listEntries({ userId: admin.id, from: "2026-11-09", to: "2026-11-10" })).length, 0);
+
+  // Den anställde ser spåret och kan ändra raden själv – då försvinner markeringen
+  await store.logout();
+  await store.login("maja@example.se", "nyttlosen1");
+  const seen = (await store.listEntries({ from: "2026-11-10", to: "2026-11-10" }))[0];
+  assert.equal(seen.changedByName, "Anna Admin");
+  await rejects(store.saveEntry({ userId: admin.id, date: "2026-11-11", hours: 1, projectId: project.id }), "forbidden");
+  await rejects(store.getLastEntryBefore("2026-12-01", admin.id), "forbidden");
+  const own = await store.saveEntry({ ...seen, hours: 7 }).catch((error) => error);
+  assert.equal(own.code, "locked");
+
+  // Admin tar bort raden – även när den är godkänd
+  await store.logout();
+  await store.login("anna@example.se", "hemligt123");
+  await store.deleteEntry(added.id);
+  assert.equal((await store.listEntries({ userId: employee.id, from: "2026-11-09", to: "2026-11-10" })).length, 0);
+});
+
+await test("månadslås stoppar även admin, och en egen ändring nollställer markeringen", async () => {
+  await store.logout();
+  await store.login("maja@example.se", "nyttlosen1");
+  const mine = await store.saveEntry({ date: "2026-11-12", hours: 4, projectId: project.id });
+  assert.equal(mine.changedByName, null);
+  await store.logout();
+  await store.login("anna@example.se", "hemligt123");
+  const touched = await store.saveEntry({ ...mine, hours: 5 });
+  assert.equal(touched.changedByName, "Anna Admin");
+  assert.equal(touched.prevHours, 4);
+  await store.lockMonth(employee.id, "2026-11");
+  await rejects(store.saveEntry({ ...touched, hours: 6 }), "locked");
+  await rejects(store.saveEntry({ userId: employee.id, date: "2026-11-13", hours: 1, projectId: project.id }), "locked");
+  await rejects(store.deleteEntry(touched.id), "locked");
+  await store.unlockMonth(employee.id, "2026-11");
 });
 
 console.log("Tema");

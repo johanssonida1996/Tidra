@@ -78,7 +78,7 @@ try {
         ['DELETE', 'projects/{id}', static function (string $id) { api_delete_project($id); return ['ok' => true]; }],
 
         ['GET', 'entries', static fn () => api_list_entries($_GET)],
-        ['GET', 'entries/last-before', static fn () => api_last_entry_before((string) ($_GET['date'] ?? ''))],
+        ['GET', 'entries/last-before', static fn () => api_last_entry_before((string) ($_GET['date'] ?? ''), isset($_GET['userId']) ? (string) $_GET['userId'] : null)],
         ['POST', 'entries', static fn () => api_save_entry(null, $body)],
         ['POST', 'entries/absence', static fn () => api_save_absence_range($body)],
         ['POST', 'entries/approve', static fn () => ['count' => api_approve_entries($body['ids'] ?? [])]],

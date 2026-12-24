@@ -274,8 +274,8 @@ export async function listEntries(filter = {}) {
   return request("GET", "entries", { params: { ...rest, userIds: list(userIds), status: list(status), category: list(category) } });
 }
 
-export async function getLastEntryBefore(date) {
-  return request("GET", "entries/last-before", { params: { date } });
+export async function getLastEntryBefore(date, userId) {
+  return request("GET", "entries/last-before", { params: { date, userId } });
 }
 
 export async function saveEntry(data) {
@@ -284,8 +284,8 @@ export async function saveEntry(data) {
   return entry;
 }
 
-export async function saveAbsenceRange({ from, to, timeTypeId, comment = "" }) {
-  const result = await request("POST", "entries/absence", { body: { from, to, timeTypeId, comment } });
+export async function saveAbsenceRange({ from, to, timeTypeId, comment = "", userId }) {
+  const result = await request("POST", "entries/absence", { body: { from, to, timeTypeId, comment, userId } });
   emitChange("entries");
   return result;
 }

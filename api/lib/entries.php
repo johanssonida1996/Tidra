@@ -57,6 +57,11 @@ function entry_from_row(array $r): array
         'rejectReason' => $r['reject_reason'],
         'reviewedBy' => $r['reviewed_by'],
         'reviewedAt' => $r['reviewed_at'] === null ? null : (int) $r['reviewed_at'],
+        // Admins ändring i någon annans tid: vem, när och vad som gällde innan
+        'changedByName' => $r['changed_by_name'] ?? null,
+        'changedAt' => ($r['changed_at'] ?? null) === null ? null : (int) $r['changed_at'],
+        'prevHours' => ($r['prev_hours'] ?? null) === null ? null : num_out((float) $r['prev_hours']),
+        'prevDate' => $r['prev_date'] ?? null,
         'createdAt' => (int) $r['created_at'],
         'updatedAt' => (int) $r['updated_at'],
     ];
@@ -151,13 +156,24 @@ function api_list_entries(array $f): array
 }
 
 // Senaste egna registreringen före ett datum (för "Samma som igår")
-function api_last_entry_before(string $date): ?array
+function api_last_entry_before(string $date, ?string $userId = null): ?array
 {
     $me = require_user();
+    $owner = entry_owner($me, $userId);
     $stmt = db()->prepare('SELECT * FROM entries WHERE user_id = ? AND entry_date < ? ORDER BY entry_date DESC, created_at DESC LIMIT 1');
-    $stmt->execute([$me['id'], $date]);
+    $stmt->execute([$owner['id'], $date]);
     $row = $stmt->fetch();
     return $row ? entry_from_row($row) : null;
+}
+
+// Vems tid det gäller. Bara admin får arbeta med någon annans tid.
+function entry_owner(array $me, ?string $userId): array
+{
+    if ($userId === null || $userId === '' || $userId === $me['id']) return $me;
+    if ($me['role'] !== 'admin') throw new ApiError('forbidden', 'Du kan bara arbeta med din egen tid.');
+    $owner = find_user($userId);
+    if (!$owner) throw not_found('Den anställde');
+    return $owner;
 }
 
 function default_work_type(array $settings): array
@@ -175,16 +191,18 @@ function overtime_allowed(array $settings, ?array $timeType): bool
     return ($timeType['compensation'] ?? null) === $mode;
 }
 
-// Skapar ($id = null) eller ändrar en egen tidrad. Godkända rader och låsta månader går inte att ändra.
+// Skapar ($id = null) eller ändrar en tidrad. Godkända rader och låsta månader går inte att ändra.
+// Admin kan lägga in och ändra tid åt andra anställda (data.userId) – de raderna blir godkända direkt.
 function api_save_entry(?string $id, array $data): array
 {
     $me = require_user();
     $existing = $id !== null ? find_entry($id) : null;
     if ($id !== null && !$existing) throw not_found('Registreringen');
+    $owner = entry_owner($me, $existing ? $existing['userId'] : ($data['userId'] ?? null));
+    $forOther = $owner['id'] !== $me['id'];
     if ($existing) {
-        if ($existing['userId'] !== $me['id']) throw new ApiError('forbidden', 'Du kan bara ändra dina egna registreringar.');
-        if ($existing['status'] === 'approved') throw new ApiError('locked', 'Godkända registreringar är låsta.');
-        if (is_month_locked($me['id'], month_of($existing['date']))) throw locked_error();
+        if ($existing['status'] === 'approved' && !$forOther) throw new ApiError('locked', 'Godkända registreringar är låsta.');
+        if (is_month_locked($owner['id'], month_of($existing['date']))) throw locked_error();
     }
 
     $settings = settings_record();
@@ -284,7 +302,7 @@ function api_save_entry(?string $id, array $data): array
 
     $comment = v_text($errors, 'comment', $data['comment'] ?? '', false, 500, 'Kommentaren');
 
-    if (!isset($errors['date']) && is_month_locked($me['id'], month_of($date))) throw locked_error();
+    if (!isset($errors['date']) && is_month_locked($owner['id'], month_of($date))) throw locked_error();
 
     if (!isset($errors['hours']) && !isset($errors['travelHours']) && $hours + $travelHours <= 0) {
         $errors['hours'] = (!empty($travel['enabled']) && ($timeType['category'] ?? null) !== 'absence')
@@ -295,7 +313,7 @@ function api_save_entry(?string $id, array $data): array
     // Arbete och restid tillsammans får vara högst 24 timmar per dag
     if (!isset($errors['date']) && !isset($errors['hours']) && !isset($errors['travelHours'])) {
         $dayTotal = 0.0;
-        foreach (entries_of_user_on($me['id'], $date) as $e) {
+        foreach (entries_of_user_on($owner['id'], $date) as $e) {
             if ($e['id'] !== $id) $dayTotal += $e['hours'] + ($e['travelHours'] ?? 0);
         }
         if ($dayTotal + $hours + $travelHours > 24) {
@@ -308,18 +326,25 @@ function api_save_entry(?string $id, array $data): array
     $now = now_ms();
     $pdo = db();
     // En ändrad nekad rad blir ett utkast igen
-    $values = [$date, $hours, $projectId, $customerId, $timeTypeId, $travelHours, $travelBillable ? 1 : 0, $vehicleTypeId, $vehicleBasis, $km, $comment, 'draft', '', null, null, $now];
+    // Admins ändringar i någon annans tid räknas som granskade
+    $values = [$date, $hours, $projectId, $customerId, $timeTypeId, $travelHours, $travelBillable ? 1 : 0, $vehicleTypeId, $vehicleBasis, $km, $comment,
+        $forOther ? 'approved' : 'draft', '', $forOther ? $me['id'] : null, $forOther ? $now : null, $now,
+        // Den anställde ska se att och hur admin har ändrat. En egen ändring nollställer markeringen.
+        $forOther ? $me['name'] : null, $forOther ? $now : null,
+        $forOther && $existing ? $existing['hours'] + $existing['travelHours'] : null,
+        $forOther && $existing && $existing['date'] !== $date ? $existing['date'] : null];
     if ($existing) {
         $pdo->prepare('UPDATE entries SET entry_date = ?, hours = ?, project_id = ?, customer_id = ?, time_type_id = ?, travel_hours = ?,
             travel_billable = ?, vehicle_type_id = ?, vehicle_basis = ?, km = ?, comment = ?, status = ?, reject_reason = ?,
-            reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ?')->execute([...$values, $id]);
+            reviewed_by = ?, reviewed_at = ?, updated_at = ?, changed_by_name = ?, changed_at = ?, prev_hours = ?, prev_date = ? WHERE id = ?')->execute([...$values, $id]);
         return find_entry($id);
     }
     $newId = new_id();
     $pdo->prepare('INSERT INTO entries (user_id, entry_date, hours, project_id, customer_id, time_type_id, travel_hours,
-        travel_billable, vehicle_type_id, vehicle_basis, km, comment, status, reject_reason, reviewed_by, reviewed_at, updated_at, created_at, id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        ->execute([$me['id'], ...$values, $now, $newId]);
+        travel_billable, vehicle_type_id, vehicle_basis, km, comment, status, reject_reason, reviewed_by, reviewed_at, updated_at,
+        changed_by_name, changed_at, prev_hours, prev_date, created_at, id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$owner['id'], ...$values, $now, $newId]);
     return find_entry($newId);
 }
 
@@ -328,6 +353,8 @@ function api_save_entry(?string $id, array $data): array
 function api_save_absence_range(array $data): array
 {
     $me = require_user();
+    $owner = entry_owner($me, $data['userId'] ?? null);
+    $forOther = $owner['id'] !== $me['id'];
     $settings = settings_record();
     $errors = [];
     $from = (string) ($data['from'] ?? '');
@@ -350,13 +377,13 @@ function api_save_absence_range(array $data): array
             throw new ApiError('validation', $msg, ['to' => $msg]);
         }
     }
-    $hoursOn = static fn (string $d): float => (float) (week_on($me, $d, $settings['workWeek'])[weekday_key($d)] ?? 0);
+    $hoursOn = static fn (string $d): float => (float) (week_on($owner, $d, $settings['workWeek'])[weekday_key($d)] ?? 0);
     $workDays = array_values(array_filter($dates, static fn (string $d): bool => $hoursOn($d) > 0));
     if (!$workDays) {
         throw new ApiError('validation', 'Det finns inga arbetsdagar enligt schemat i perioden.', ['to' => 'Inga arbetsdagar enligt schemat.']);
     }
-    foreach ($workDays as $d) if (is_month_locked($me['id'], month_of($d))) throw locked_error();
-    $skipped = array_values(array_filter($workDays, static fn (string $d): bool => count(entries_of_user_on($me['id'], $d)) > 0));
+    foreach ($workDays as $d) if (is_month_locked($owner['id'], month_of($d))) throw locked_error();
+    $skipped = array_values(array_filter($workDays, static fn (string $d): bool => count(entries_of_user_on($owner['id'], $d)) > 0));
     $toSave = array_values(array_diff($workDays, $skipped));
     if (!$toSave) {
         throw new ApiError('validation', 'Alla arbetsdagar i perioden har redan registreringar.', ['to' => 'Alla dagar har redan tid.']);
@@ -368,12 +395,12 @@ function api_save_absence_range(array $data): array
     $pdo->beginTransaction();
     try {
         $insert = $pdo->prepare('INSERT INTO entries (id, user_id, entry_date, hours, project_id, customer_id, time_type_id, travel_hours,
-            travel_billable, vehicle_type_id, vehicle_basis, km, comment, status, reject_reason, reviewed_by, reviewed_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, NULL, NULL, ?, 0, 0, NULL, NULL, 0, ?, ?, ?, NULL, NULL, ?, ?)');
+            travel_billable, vehicle_type_id, vehicle_basis, km, comment, status, reject_reason, reviewed_by, reviewed_at, created_at, updated_at, changed_by_name, changed_at)
+            VALUES (?, ?, ?, ?, NULL, NULL, ?, 0, 0, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         foreach ($toSave as $d) {
             $newId = new_id();
             $ids[] = $newId;
-            $insert->execute([$newId, $me['id'], $d, $hoursOn($d), $timeTypeId, $comment, 'draft', '', $now, $now]);
+            $insert->execute([$newId, $owner['id'], $d, $hoursOn($d), $timeTypeId, $comment, $forOther ? 'approved' : 'draft', '', $forOther ? $me['id'] : null, $forOther ? $now : null, $now, $now, $forOther ? $me['name'] : null, $forOther ? $now : null]);
         }
         $pdo->commit();
     } catch (Throwable $e) {
@@ -388,9 +415,10 @@ function api_delete_entry(string $id): void
     $me = require_user();
     $entry = find_entry($id);
     if (!$entry) throw not_found('Registreringen');
-    if ($entry['userId'] !== $me['id']) throw new ApiError('forbidden', 'Du kan bara ta bort dina egna registreringar.');
-    if ($entry['status'] === 'approved') throw new ApiError('locked', 'Godkända registreringar är låsta.');
-    if (is_month_locked($me['id'], month_of($entry['date']))) throw locked_error();
+    $forOther = $entry['userId'] !== $me['id'];
+    if ($forOther && $me['role'] !== 'admin') throw new ApiError('forbidden', 'Du kan bara ta bort dina egna registreringar.');
+    if ($entry['status'] === 'approved' && !$forOther) throw new ApiError('locked', 'Godkända registreringar är låsta.');
+    if (is_month_locked($entry['userId'], month_of($entry['date']))) throw locked_error();
     db()->prepare('DELETE FROM entries WHERE id = ?')->execute([$id]);
 }
 
