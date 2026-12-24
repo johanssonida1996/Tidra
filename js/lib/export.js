@@ -32,6 +32,13 @@ function filename(prefix, month, suffix = "") {
   return `${prefix}-${month}${suffix}.csv`;
 }
 
+// Summaraderna gäller de exporterade raderna: en person när filtret (eller datat) bara har en, annars alla
+function totalsLabel(entries, users) {
+  const ids = new Set(entries.map((e) => e.userId));
+  if (ids.size !== 1) return "Alla anställda";
+  return users.find((u) => u.id === [...ids][0])?.name ?? "Alla anställda";
+}
+
 // Timmar per typ av tid, i samma ordning som i inställningarna
 function sumPerType(entries, settings) {
   const order = new Map(settings.timeTypes.map((t, i) => [t.id, i]));
@@ -93,9 +100,10 @@ export function buildTimeCsv({ entries, users, projects, customers, settings, mo
     const at = (typeCol, hoursCol, values) => header.map((_, i) => (i === 0 ? values[0] : i === 1 ? values[1] : i === typeCol ? values[2] : i === hoursCol ? values[3] : ""));
     const typeCol = header.indexOf("Typ av tid");
     const hoursCol = header.indexOf("Timmar");
+    const who = totalsLabel(entries, users);
     rows.push([], at(typeCol, hoursCol, ["Summa per typ", "", "", ""]));
-    for (const t of totals) rows.push(at(typeCol, hoursCol, ["", "Alla anställda", t.name, t.hours]));
-    rows.push(at(typeCol, hoursCol, ["", "Alla anställda", "Totalt", Math.round(totals.reduce((a, t) => a + t.hours, 0) * 100) / 100]));
+    for (const t of totals) rows.push(at(typeCol, hoursCol, ["", who, t.name, t.hours]));
+    rows.push(at(typeCol, hoursCol, ["", who, "Totalt", Math.round(totals.reduce((a, t) => a + t.hours, 0) * 100) / 100]));
   }
   return { filename: filename("tidla-underlag", month, suffix), content: toCSV(header, rows) };
 }
@@ -128,9 +136,10 @@ export function buildSummaryCsv({ entries, users, settings, month, suffix = "" }
   const { data, totals, total } = summaryTable({ entries, users, settings });
   const rows = data.map((r) => [r.date, r.name, r.type, r.hours]);
   if (totals.length) {
+    const who = totalsLabel(entries, users);
     rows.push([], ["Summa per typ", "", "", ""]);
-    for (const t of totals) rows.push(["", "Alla anställda", t.name, t.hours]);
-    rows.push(["", "Alla anställda", "Totalt", total]);
+    for (const t of totals) rows.push(["", who, t.name, t.hours]);
+    rows.push(["", who, "Totalt", total]);
   }
   return { filename: filename("tidla-summering", month, suffix), content: toCSV(["Datum", "Anställd", "Typ av tid", "Timmar"], rows) };
 }

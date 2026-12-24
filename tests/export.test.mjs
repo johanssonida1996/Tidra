@@ -96,6 +96,15 @@ test("summering: timmar per datum, anställd och typ, sedan summa per typ", () =
   );
 });
 
+test("summaraderna visar personens namn när filen bara gäller en person", () => {
+  const one = entries.filter((e) => e.userId === "u1");
+  const summary = buildSummaryCsv({ entries: one, users, settings, month: "2026-09" }).content;
+  assert.ok(summary.includes(";Maja Medarbetare;Totalt;9,5") && !summary.includes("Alla anställda"), summary);
+  const time = buildTimeCsv({ entries: one, users, projects, customers, settings, month: "2026-09" }).content;
+  assert.ok(time.includes(";Maja Medarbetare;;;;;;Totalt;9,5;") && !time.includes("Alla anställda"), time);
+  assert.ok(buildSummaryCsv({ entries, users, settings, month: "2026-09" }).content.includes(";Alla anställda;Totalt;"));
+});
+
 test("materialfil: kolumner, artikelnummer och status", () => {
   const { filename, content } = buildMaterialCsv({
     materials: [

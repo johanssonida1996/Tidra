@@ -429,15 +429,22 @@ export async function render(container, ctx) {
     return html`<p class="project-hours-line only-mobile ${budget && used > budget ? "project-hours-line--over" : ""}" role="status">${icon("clock", 16)}<span>${text}</span></p>`;
   }
 
+  // Raden under projektvalet finns bara när formuläret visar projekt (inte vid frånvaro, eller när projekt är avstängda)
+  function setHoursLine(content) {
+    const line = $("[data-project-hours-line]");
+    if (line) setHTML(line, content);
+  }
+
   async function renderProjectHours() {
     const slot = $("[data-project-hours]");
+    if (!slot) return;
     const placeless = isPlaceless(state.form.timeTypeId);
     const project = withProjects && !placeless ? projectById(state.form.projectId || state.hoursProjectId) : null;
     const seq = ++projectHoursSeq;
     if (!project) {
       hoursView = null;
       slot.hidden = true;
-      setHTML($("[data-project-hours-line]"), "");
+      setHoursLine("");
       return;
     }
     let data;
@@ -447,14 +454,14 @@ export async function render(container, ctx) {
       if (seq === projectHoursSeq) {
         hoursView = null;
         slot.hidden = true;
-        setHTML($("[data-project-hours-line]"), "");
+        setHoursLine("");
       }
       return;
     }
     if (seq !== projectHoursSeq) return; // ett nyare val har tagit över
     const { budgetHours: budget, registeredHours: used } = data;
     hoursView = { used, budget };
-    setHTML($("[data-project-hours-line]"), hoursLine());
+    setHoursLine(hoursLine());
     const left = budget ? budget - used : null;
     const over = left !== null && left < 0;
     const percent = budget ? Math.min(100, Math.round((used / budget) * 100)) : 0;

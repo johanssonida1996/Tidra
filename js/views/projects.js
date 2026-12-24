@@ -528,7 +528,8 @@ export async function render(container, ctx) {
           notify("Kunden är borttagen");
           return "done";
         }
-        const data = Object.fromEntries(new FormData(form));
+        // En urbockad ruta följer inte med i FormData – skicka alltid ett tydligt värde
+        const data = { ...Object.fromEntries(new FormData(form)), reportable: form.elements.reportable?.checked ?? true };
         await store.saveCustomer({ ...data, id: c.id });
         notify(customer ? "Kunden är sparad" : "Kunden är tillagd");
         return "done";
@@ -609,7 +610,7 @@ export async function render(container, ctx) {
         ${field({
           id: "pj-status",
           label: "Status",
-          help: "Avslutade projekt går inte att välja i tidrapporten.",
+          help: "Avslutade projekt går inte att välja i tidrapporten. Kommande projekt går bara att välja om rutan nedan är ibockad.",
           control: select({
             id: "pj-status",
             name: "status",

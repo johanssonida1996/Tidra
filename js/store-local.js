@@ -1171,7 +1171,8 @@ export async function saveProject(data) {
     description: text(errors, "description", data.description, { max: 4000, label: "Beskrivningen" }),
     budgetHours: budgetHours(errors, "budgetHours", data.budgetHours),
     status: ["closed", "upcoming"].includes(data.status) ? data.status : "open",
-    reportable: data.reportable === true || data.reportable === "on" || data.reportable === "1",
+    // Utan uppgift går projektet att välja, utom när det är Kommande
+    reportable: data.reportable === undefined ? data.status !== "upcoming" : data.reportable === true || data.reportable === "on" || data.reportable === "1",
   };
   if (record.projectNo && projects.some((p) => p.id !== data.id && lower(p.projectNo) === record.projectNo.toLowerCase())) {
     errors.projectNo = "Projektnumret används redan.";
@@ -1247,6 +1248,47 @@ export const MAX_DOCUMENT_SIZE = 20 * 1024 * 1024;
 const EMPLOYEE_EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "pdf", "doc", "docx", "xls", "xlsx", "txt"];
 const BLOCKED_EXTENSIONS = ["svg", "svgz", "html", "htm", "xhtml", "xml", "js", "mjs", "php", "phtml", "phar", "exe", "bat", "cmd", "sh", "htaccess"];
 const fileExtension = (name) => String(name).split(".").slice(1).pop()?.toLowerCase() ?? "";
+// Typerna som innehållet får ha för varje filändelse som medarbetare får lägga in (som EXTENSION_CONTENT i PHP)
+const EXTENSION_CONTENT = {
+  jpg: ["image/jpeg"], jpeg: ["image/jpeg"], png: ["image/png"], gif: ["image/gif"], webp: ["image/webp"],
+  heic: ["image/heic"], heif: ["image/heic"], pdf: ["application/pdf"],
+  docx: ["application/zip"], xlsx: ["application/zip"], doc: ["application/x-ole-storage"], xls: ["application/x-ole-storage"],
+  txt: [null],
+};
+const VIEWABLE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"];
+
+// Filens typ efter dess första byte – inte filnamnet eller webbläsarens uppgift. null = känns inte igen.
+async function sniffFile(file) {
+  const bytes = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+  const text = (from, to) => String.fromCharCode(...bytes.slice(from, to));
+  const starts = (...values) => values.every((v, i) => bytes[i] === v);
+  if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (text(0, 6) === "GIF87a" || text(0, 6) === "GIF89a") return "image/gif";
+  if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") return "image/webp";
+  if (text(4, 8) === "ftyp" && /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)/.test(text(8, 12))) return "image/heic";
+  if (text(0, 1024).includes("%PDF-")) return "application/pdf";
+  if (starts(0x50, 0x4b, 0x03, 0x04)) return "application/zip";
+  if (starts(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return "application/x-ole-storage";
+  return null;
+}
+
+// Kontrollerar filtypen efter innehållet (som assert_allowed_file i PHP). Returnerar typen om filen får visas direkt.
+async function checkFileContent(file, isAdmin) {
+  const ext = fileExtension(file.name);
+  const notAllowed = new StoreError("validation", `${file.name} kan inte läggas in (den här filtypen är inte tillåten).`);
+  const content = await sniffFile(file);
+  // Det som inte är en känd bild/PDF/Office-fil får inte innehålla webbsidor eller kod (t.ex. en SVG med fel ändelse)
+  const head = content === null ? (await file.slice(0, 8192).text()).toLowerCase() : "";
+  if (["<svg", "<html", "<!doctype html", "<script", "<?php", "<?xml", "<iframe", "<body"].some((marker) => head.includes(marker))) throw notAllowed;
+  if (!isAdmin) {
+    if (!EXTENSION_CONTENT[ext]?.includes(content)) {
+      throw new StoreError("validation", `${file.name} är inte en riktig ${ext.toUpperCase()}-fil och kan inte läggas in.`);
+    }
+    if (ext === "txt" && (await file.slice(0, 8192).text()).includes("\0")) throw notAllowed;
+  }
+  return VIEWABLE_TYPES.includes(content) ? content : "";
+}
 let fileDbPromise = null;
 
 const fileStorageError = () =>
@@ -1305,12 +1347,14 @@ export async function addProjectDocuments(projectId, files) {
   if (notAllowed) {
     throw new StoreError("validation", `${notAllowed.name} kan inte läggas in. Du kan lägga in foton, PDF, Word och Excel.`);
   }
+  const types = [];
+  for (const f of list) types.push(await checkFileContent(f, me.role === "admin"));
 
   const now = Date.now();
-  const added = list.map((f) => ({
+  const added = list.map((f, i) => ({
     id: newId(),
     name: clean(f.name).slice(0, 200) || "Namnlös fil",
-    type: f.type || "",
+    type: types[i],
     size: f.size,
     addedAt: now,
     addedBy: me.id,

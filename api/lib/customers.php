@@ -205,7 +205,10 @@ function api_save_project(?string $id, array $data): array
         else $budgetHours = (float) $budgetRaw;
     }
     $status = in_array($data['status'] ?? null, ['closed', 'upcoming'], true) ? $data['status'] : 'open';
-    $reportable = in_array($data['reportable'] ?? null, [true, 1, '1', 'on', 'true'], true) ? 1 : 0;
+    // Utan uppgift går projektet att välja, utom när det är Kommande
+    $reportable = array_key_exists('reportable', $data)
+        ? (in_array($data['reportable'], [true, 1, '1', 'on', 'true'], true) ? 1 : 0)
+        : ($status === 'upcoming' ? 0 : 1);
     if ($projectNo !== '') {
         foreach ($projects as $p) {
             if ($p['id'] !== $id && lower($p['projectNo']) === mb_strtolower($projectNo)) {
