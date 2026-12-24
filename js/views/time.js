@@ -121,6 +121,7 @@ export async function render(container, ctx) {
     tripTouched: false, // användaren har själv öppnat eller stängt Resa
     materialOpen: false,
     dayMaterials: [],
+    dirty: false, // något är ifyllt som inte är sparat
     form: emptyForm(),
     material: emptyMaterial(),
   };
@@ -169,7 +170,7 @@ export async function render(container, ctx) {
     const used = dayEntries()
       .filter((e) => e.id !== state.editing?.id)
       .reduce((sum, e) => sum + scheduleHours(e), 0);
-    return Math.max(0, roundToStep(scheduled() - used, step));
+    return Math.max(0, roundToStep(scheduled() - used, 0.01));
   }
 
   // Förifylld tid: det som är kvar av schemat – men inte vid övertid
@@ -298,7 +299,7 @@ export async function render(container, ctx) {
                 aria-pressed="${String(d === state.date)}" aria-label="${label}">
                 <span class="weekstrip__name" aria-hidden="true">${formatDayShort(d)}</span>
                 <span class="weekstrip__date" aria-hidden="true">${dayOfMonth(d)}</span>
-                ${total && d !== state.date
+                ${total
                   ? html`<span class="weekstrip__sum" aria-hidden="true">${formatHoursUnit(total)}</span>`
                   : html`<span class="weekstrip__dot" aria-hidden="true"></span>`}
               </button>`;
@@ -1204,7 +1205,7 @@ export async function render(container, ctx) {
     }
 
     state.editing = null;
-    state.form = emptyForm();
+    state.form = emptyForm(); state.dirty = false;
     state.tripTouched = false;
     state.workOpen = true;
     if (withMaterial) {
@@ -1232,7 +1233,7 @@ export async function render(container, ctx) {
     setBusy(button, true);
     try {
       const { saved, skipped } = await store.saveAbsenceRange({ from: state.date, to: f.to, timeTypeId: f.timeTypeId, comment: f.comment });
-      state.form = emptyForm();
+      state.form = emptyForm(); state.dirty = false;
       state.workOpen = true;
       await refresh();
       const name = typeById(f.timeTypeId)?.name ?? "Frånvaro";
@@ -1277,6 +1278,7 @@ export async function render(container, ctx) {
       const current = parseHours(inputEl.value) ?? 0;
       const next = clamp(roundToStep(current + Number(stepButton.dataset.step) * step, step), 0, 24);
       inputEl.value = formatHours(next);
+      state.dirty = true;
       readForm();
       if (inputEl.name === "hours") renderOvertimeHint();
       else updateSummaries();
@@ -1326,7 +1328,7 @@ export async function render(container, ctx) {
 
     if (target.closest("[data-clear]") || target.closest("[data-cancel-edit]")) {
       state.editing = null;
-      state.form = emptyForm();
+      state.form = emptyForm(); state.dirty = false;
       state.material = emptyMaterial();
       state.workOpen = true;
       state.materialOpen = false;
@@ -1348,7 +1350,9 @@ export async function render(container, ctx) {
       const type = typeById(last.timeTypeId);
       const typeOk = type && !type.hidden && (type.category !== "overtime" || allowedOvertime.includes(type));
       state.editing = null;
-      state.form = { ...formFromEntry(last, { keepProject: selectable }), timeTypeId: typeOk ? last.timeTypeId : defaultType };
+      state.form = { ...formFromEntry(last, { keepProject: selectable }), timeTypeId: typeOk ? last.timeTypeId : defaultType }; state.dirty = true; // ifyllt men inte sparat
+      // Kund, projekt och typ kopieras, men timmarna följer dagens schema (inte gårdagens) – utom vid övertid
+      if (!isOvertimeType(state.form.timeTypeId)) state.form.hours = remainingSchedule();
       state.tripOpen = hasTrip(state.form);
       state.workOpen = true;
       renderForm();
@@ -1369,7 +1373,7 @@ export async function render(container, ctx) {
       const entry = state.weekEntries.find((e) => e.id === edit.dataset.edit);
       if (!entry) return;
       state.editing = entry;
-      state.form = { ...formFromEntry(entry), comment: entry.comment };
+      state.form = { ...formFromEntry(entry), comment: entry.comment }; state.dirty = false;
       state.tripOpen = hasTrip(state.form);
       state.workOpen = true;
       renderForm();
@@ -1399,7 +1403,7 @@ export async function render(container, ctx) {
         await store.deleteEntry(entry.id);
         if (state.editing?.id === entry.id) {
           state.editing = null;
-          state.form = emptyForm();
+          state.form = emptyForm(); state.dirty = false;
         }
         notify("Registreringen är borttagen");
         await refresh();
@@ -1418,6 +1422,7 @@ export async function render(container, ctx) {
       return;
     }
     if (!target.closest("[data-time-form]")) return;
+    state.dirty = true;
     readForm();
     if (target.name === "customerId") state.form.projectId = "";
     if (target.name === "timeTypeId") state.form.hours = null; // ny förifylld tid för typen
@@ -1431,6 +1436,7 @@ export async function render(container, ctx) {
 
   container.addEventListener("input", (event) => {
     if (!event.target.closest("[data-time-form]")) return;
+    state.dirty = true;
     readForm();
     if (event.target.name === "hours") renderOvertimeHint();
     else updateSummaries();
@@ -1442,5 +1448,54 @@ export async function render(container, ctx) {
     save(event.target);
   });
 
+  /* ---------- Nytt dygn och osparad tid ---------- */
+
+  // Datumet som "Idag" hade när sidan ritades. Ligger appen öppen över natten byter det.
+  let knownToday = today();
+
+  // Står man på "Idag" när dygnet byts hoppar vyn till det nya datumet, så att tiden inte sparas på gårdagen.
+  // Ifyllt formulär behålls. Annat valt datum (t.ex. en tidigare dag) lämnas som det är.
+  async function checkNewDay() {
+    const now = today();
+    if (now === knownToday) return;
+    const wasToday = state.date === knownToday;
+    knownToday = now;
+    readForm();
+    if (wasToday) {
+      state.date = now;
+      state.editing = null;
+      state.form = { ...state.form, hours: null, to: "" };
+      state.tripTouched = false;
+      history.replaceState(null, "", `#/tid/${now}`);
+    }
+    await refresh();
+    if (wasToday) notify(`Ny dag: idag är ${formatShort(now)}. Kontrollera datumet innan du sparar.`);
+  }
+
+  // Webbläsare pausar timers i bakgrunden, så datumet kontrolleras även när fliken blir synlig igen
+  const onVisible = () => {
+    if (document.visibilityState === "visible") checkNewDay();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", checkNewDay);
+  window.addEventListener("pageshow", checkNewDay);
+  const dayTimer = setInterval(checkNewDay, 30000);
+
+  // Varnar innan fliken stängs eller laddas om med ifyllt, osparat formulär
+  const onBeforeUnload = (event) => {
+    if (!state.dirty) return;
+    event.preventDefault();
+    event.returnValue = "";
+  };
+  window.addEventListener("beforeunload", onBeforeUnload);
+
   await refresh();
+
+  return () => {
+    clearInterval(dayTimer);
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", checkNewDay);
+    window.removeEventListener("pageshow", checkNewDay);
+    window.removeEventListener("beforeunload", onBeforeUnload);
+  };
 }

@@ -1432,6 +1432,10 @@ button.row {
   color: var(--selected-muted);
 }
 
+.weekstrip__day[aria-pressed="true"] .weekstrip__sum {
+  color: var(--selected-text);
+}
+
 .weekstrip__day[aria-pressed="true"] .weekstrip__dot {
   background: var(--selected-dot);
 }
