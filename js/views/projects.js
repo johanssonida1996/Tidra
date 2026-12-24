@@ -12,6 +12,8 @@ import {
   field, input, select, textarea, statusPill, emptyState, openDialog, confirmDialog, notify, callout,
 } from "../lib/ui.js";
 import { isAdmin } from "../auth.js";
+import { shrinkImage } from "../lib/image.js";
+import { toISODate, formatDate } from "../lib/dates.js";
 import { projectsOn, mapUrl, telUrl } from "../lib/place.js";
 
 const sv = (a, b) => String(a).localeCompare(String(b), "sv", { numeric: true, sensitivity: "base" });
@@ -21,6 +23,15 @@ function formatSize(bytes) {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} kB`;
   return `${(bytes / 1024 / 1024).toLocaleString("sv-SE", { maximumFractionDigits: 1 })} MB`;
 }
+
+const isPhoto = (d) => /^image\/(jpeg|png|gif|webp)$/.test(d.type ?? "");
+// "Test Snickare, 24 dec 2026" – äldre filer saknar uppgift om vem som lade in dem
+const addedText = (d) =>
+  [d.addedByName, d.addedAt ? formatDate(toISODate(new Date(d.addedAt))) : ""].filter(Boolean).join(", ");
+
+// Miniatyrer hämtas en gång per foto (filerna kräver inloggning, så de kan inte läsas via en vanlig bildadress)
+const thumbnails = new Map();
+const FILE_ACCEPT = "image/*,.heic,.heif,.pdf,.doc,.docx,.xls,.xlsx,.txt";
 
 export async function render(container, ctx) {
   const admin = isAdmin(ctx.user);
@@ -211,6 +222,7 @@ export async function render(container, ctx) {
       return;
     }
     setHTML(list, rows.length ? html`<ul class="list">${rows.map(projectRow)}</ul>` : noMatches());
+    loadThumbnails(list);
   }
 
   function noMatches() {
@@ -247,6 +259,10 @@ export async function render(container, ctx) {
   function projectDetails(p) {
     const hasFacts = p.address || p.contactName || p.contactPhone || p.contactEmail;
     const documents = p.documents ?? [];
+    const photos = documents.filter(isPhoto);
+    const files = documents.filter((d) => !isPhoto(d));
+    // Medarbetare tar bara bort det de själva lagt in, admin allt (samma regel finns i PHP)
+    const canDelete = (d) => admin || d.addedBy === ctx.user.id;
     return html`
       ${hasFacts
         ? html`<dl class="kv">
@@ -264,33 +280,54 @@ export async function render(container, ctx) {
             <p class="project__description">${p.description}</p>
           </div>`
         : ""}
+      ${photos.length
+        ? html`<div class="project__section">
+            <h3 class="project__heading">Foton</h3>
+            <ul class="photo-grid">
+              ${photos.map((d) => html`<li class="photo">
+                <button type="button" class="photo__open" data-open-doc="${d.id}" data-project-id="${p.id}"
+                  aria-label="Öppna ${d.name}, ${addedText(d)}">
+                  <img data-thumb="${d.id}" data-project-id="${p.id}" alt="" />
+                </button>
+                <span class="photo__foot">
+                  <span class="photo__meta">${addedText(d)}</span>
+                  ${canDelete(d)
+                    ? html`<button type="button" class="icon-btn icon-btn--ghost photo__delete" data-delete-doc="${d.id}" data-project-id="${p.id}"
+                        aria-label="Ta bort ${d.name}">${icon("trash", 14)}</button>`
+                    : ""}
+                </span>
+              </li>`)}
+            </ul>
+          </div>`
+        : ""}
       <div class="project__section">
         <h3 class="project__heading">Dokument</h3>
-        ${documents.length
+        ${files.length
           ? html`<ul class="doc-list">
-              ${documents.map((d) => html`<li class="doc">
+              ${files.map((d) => html`<li class="doc">
                 <button type="button" class="doc__open" data-open-doc="${d.id}" data-project-id="${p.id}">
                   ${icon("file", 18)}
-                  <span class="doc__name">${d.name}</span>
+                  <span class="doc__text">
+                    <span class="doc__name">${d.name}</span>
+                    ${addedText(d) ? html`<span class="doc__by">${addedText(d)}</span>` : ""}
+                  </span>
                   <span class="doc__size">${formatSize(d.size)}</span>
                 </button>
-                ${admin
+                ${canDelete(d)
                   ? html`<button type="button" class="icon-btn icon-btn--ghost" data-delete-doc="${d.id}" data-project-id="${p.id}"
                       aria-label="Ta bort ${d.name}">${icon("trash", 16)}</button>`
                   : ""}
               </li>`)}
             </ul>`
           : html`<p class="text-muted text-small">
-              ${admin ? "Lägg in ritningar, arbetsordrar och andra dokument som medarbetarna behöver." : "Inga dokument ännu."}
+              ${photos.length ? "Inga andra dokument." : admin ? "Lägg in ritningar, arbetsordrar och andra dokument som medarbetarna behöver." : "Inga dokument ännu."}
             </p>`}
-        ${admin
-          ? html`<div>
-              <label class="btn btn--secondary btn--sm file-button">
-                ${icon("upload", 16)}Lägg till dokument
-                <input type="file" multiple data-add-docs="${p.id}" />
-              </label>
-            </div>`
-          : ""}
+        <div>
+          <label class="btn btn--secondary btn--sm file-button">
+            ${icon("upload", 16)}Lägg till foto eller dokument
+            <input type="file" multiple data-add-docs="${p.id}" accept="${admin ? "" : FILE_ACCEPT}" />
+          </label>
+        </div>
       </div>
       ${!hasFacts && !p.description && admin
         ? html`<p class="text-help">Adress, kontaktperson och beskrivning fyller du i under Redigera.</p>`
@@ -305,20 +342,45 @@ export async function render(container, ctx) {
     if (!item) return;
     const body = item.querySelector(".project__body");
     setHTML(body, projectDetails(saved));
+    loadThumbnails(body);
+  }
+
+  function loadThumbnails(root) {
+    // Bara utfällda projekt hämtar sina foton
+    const bodies = root.matches(".project__body") ? [root] : [...root.querySelectorAll(".project__body:not([hidden])")];
+    for (const img of bodies.flatMap((b) => [...b.querySelectorAll("img[data-thumb]")])) {
+      const id = img.dataset.thumb;
+      const show = (url) => { if (img.isConnected) img.src = url; };
+      if (thumbnails.has(id)) {
+        show(thumbnails.get(id));
+        continue;
+      }
+      store.getProjectDocument(img.dataset.projectId, id)
+        .then(({ blob }) => {
+          const url = URL.createObjectURL(blob);
+          thumbnails.set(id, url);
+          show(url);
+        })
+        .catch(() => img.closest(".photo")?.classList.add("photo--missing"));
+    }
   }
 
   async function addDocuments(inputEl) {
     const projectId = inputEl.dataset.addDocs;
-    const files = [...inputEl.files];
+    const picked = [...inputEl.files];
     inputEl.value = "";
-    if (!files.length) return;
+    if (!picked.length) return;
+    inputEl.disabled = true;
     try {
+      const files = await Promise.all(picked.map(shrinkImage));
       replaceProject(await store.addProjectDocuments(projectId, files));
-      notify(files.length === 1 ? "Dokumentet är tillagt" : `${files.length} dokument är tillagda`);
+      notify(files.length === 1 ? "Filen är tillagd" : `${files.length} filer är tillagda`);
     } catch (error) {
       notify(error.message, { type: "error" });
     }
-    content.querySelector(`[data-add-docs="${CSS.escape(projectId)}"]`)?.focus();
+    const input = content.querySelector(`[data-add-docs="${CSS.escape(projectId)}"]`);
+    if (input) input.disabled = false;
+    input?.focus();
   }
 
   async function deleteDocument(projectId, documentId) {
@@ -326,14 +388,14 @@ export async function render(container, ctx) {
     if (!doc) return;
     const ok = await confirmDialog({
       title: `Ta bort ${doc.name}?`,
-      message: "Dokumentet tas bort från projektet och kan inte längre öppnas av medarbetarna.",
+      message: "Filen tas bort från projektet och kan inte längre öppnas av någon.",
       confirmLabel: "Ta bort",
       danger: true,
     });
     if (!ok) return;
     try {
       replaceProject(await store.deleteProjectDocument(projectId, documentId));
-      notify("Dokumentet är borttaget");
+      notify("Filen är borttagen");
     } catch (error) {
       notify(error.message, { type: "error" });
     }
@@ -344,7 +406,7 @@ export async function render(container, ctx) {
   // annars stoppas den av popup-spärren när filen hämtas.
   async function openDocument(projectId, documentId) {
     const doc = state.projects.find((p) => p.id === projectId)?.documents?.find((d) => d.id === documentId);
-    const viewable = /^(image\/|application\/pdf$|text\/plain$)/.test(doc?.type ?? "");
+    const viewable = /^(image\/(jpeg|png|gif|webp)|application\/pdf)$/.test(doc?.type ?? "");
     const tab = viewable ? window.open("", "_blank") : null;
     try {
       const { name, blob } = await store.getProjectDocument(projectId, documentId);
@@ -371,7 +433,9 @@ export async function render(container, ctx) {
     else state.open.delete(id);
     button.setAttribute("aria-expanded", String(open));
     button.closest(".project").classList.toggle("project--open", open);
-    content.querySelector(`#pr-detail-${CSS.escape(id)}`).hidden = !open;
+    const detail = content.querySelector(`#pr-detail-${CSS.escape(id)}`);
+    detail.hidden = !open;
+    if (open) loadThumbnails(detail);
   }
 
   function customerRow(c) {
@@ -648,9 +712,12 @@ export async function render(container, ctx) {
       openDocument(openDoc.dataset.projectId, openDoc.dataset.openDoc);
       return;
     }
-    if (!admin) return;
     const deleteDoc = event.target.closest("[data-delete-doc]");
-    if (deleteDoc) deleteDocument(deleteDoc.dataset.projectId, deleteDoc.dataset.deleteDoc);
+    if (deleteDoc) {
+      deleteDocument(deleteDoc.dataset.projectId, deleteDoc.dataset.deleteDoc);
+      return;
+    }
+    if (!admin) return;
     if (event.target.closest("[data-new-customer]")) customerDialog();
     if (event.target.closest("[data-new-project]")) projectDialog();
     const editCustomer = event.target.closest("[data-edit-customer]");
@@ -660,7 +727,7 @@ export async function render(container, ctx) {
   });
 
   container.addEventListener("change", (event) => {
-    if (admin && event.target.matches("[data-add-docs]")) addDocuments(event.target);
+    if (event.target.matches("[data-add-docs]")) addDocuments(event.target);
   });
 
   // Länk från Tidrapporten: fäll ut projektet och visa det även om filtret annars döljer det

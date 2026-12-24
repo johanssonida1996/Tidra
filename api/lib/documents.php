@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 const MAX_DOCUMENT_SIZE = 20 * 1024 * 1024;
 // Bara de här typerna får visas direkt i webbläsaren. Allt annat (t.ex. SVG och HTML, som kan innehålla kod) laddas ner.
-const VIEWABLE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf', 'text/plain'];
+const VIEWABLE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 
 function files_dir(): string
 {
@@ -54,14 +54,65 @@ function safe_file_name(string $name): string
 // Typen bestäms av filens innehåll när servern kan se det, annars av webbläsarens uppgift – men bara kända visbara typer behålls
 function detect_type(string $tmpPath, string $claimed): string
 {
-    $type = '';
-    if (function_exists('finfo_open')) {
-        $finfo = finfo_open(FILEINFO_MIME_TYPE);
-        $type = (string) finfo_file($finfo, $tmpPath);
-        finfo_close($finfo);
-    }
-    if ($type === '' || $type === 'application/octet-stream') $type = strtolower(trim(explode(';', $claimed)[0]));
+    $type = sniff_type($tmpPath);
     return in_array($type, VIEWABLE_TYPES, true) ? $type : 'application/octet-stream';
+}
+
+// Medarbetare får bara lägga in foton, PDF och Office-dokument. Admin får lägga in fler slags filer (t.ex. ritningar).
+const EMPLOYEE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt'];
+// Filer som kan innehålla kod som körs när någon öppnar dem. Blockeras för alla, även admin.
+const BLOCKED_EXTENSIONS = ['svg', 'svgz', 'html', 'htm', 'xhtml', 'xml', 'js', 'mjs', 'php', 'phtml', 'phar', 'exe', 'bat', 'cmd', 'sh', 'htaccess'];
+const BLOCKED_TYPES = ['image/svg+xml', 'text/html', 'application/xhtml+xml', 'text/xml', 'application/xml', 'text/javascript', 'application/javascript', 'application/x-httpd-php', 'text/x-php'];
+
+// Filens typ efter dess första byte (inte filnamn eller webbläsarens uppgift). Svarar null om innehållet inte känns igen.
+function sniff_type(string $tmpPath): ?string
+{
+    $head = (string) @file_get_contents($tmpPath, false, null, 0, 4096);
+    if (str_starts_with($head, "\xFF\xD8\xFF")) return 'image/jpeg';
+    if (str_starts_with($head, "\x89PNG\r\n\x1A\n")) return 'image/png';
+    if (str_starts_with($head, 'GIF87a') || str_starts_with($head, 'GIF89a')) return 'image/gif';
+    if (substr($head, 0, 4) === 'RIFF' && substr($head, 8, 4) === 'WEBP') return 'image/webp';
+    if (substr($head, 4, 4) === 'ftyp' && preg_match('/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)/', substr($head, 8, 4))) return 'image/heic';
+    if (str_contains(substr($head, 0, 1024), '%PDF-')) return 'application/pdf';
+    if (str_starts_with($head, "PK\x03\x04")) return 'application/zip'; // docx, xlsx
+    if (str_starts_with($head, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1")) return 'application/x-ole-storage'; // doc, xls
+    return null;
+}
+
+// Typerna som innehållet får ha för varje filändelse som medarbetare får lägga in
+const EXTENSION_CONTENT = [
+    'jpg' => ['image/jpeg'], 'jpeg' => ['image/jpeg'], 'png' => ['image/png'], 'gif' => ['image/gif'], 'webp' => ['image/webp'],
+    'heic' => ['image/heic'], 'heif' => ['image/heic'], 'pdf' => ['application/pdf'],
+    'docx' => ['application/zip'], 'xlsx' => ['application/zip'],
+    'doc' => ['application/x-ole-storage'], 'xls' => ['application/x-ole-storage'],
+    'txt' => [null],
+];
+
+// Kontrollerar filtypen efter både namn och innehåll. Gäller även om knapparna i appen kringgås.
+function assert_allowed_file(string $name, string $tmpPath, bool $isAdmin): void
+{
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    $label = safe_file_name($name);
+    $notAllowed = new ApiError('validation', "$label kan inte läggas in (den här filtypen är inte tillåten).");
+    if (in_array($ext, BLOCKED_EXTENSIONS, true)) throw $notAllowed;
+
+    $content = sniff_type($tmpPath);
+    // Filer som inte är en känd bild/PDF/Office-fil får inte innehålla webbsidor eller kod (t.ex. en SVG med fel ändelse)
+    if ($content === null) {
+        $head = strtolower((string) @file_get_contents($tmpPath, false, null, 0, 8192));
+        foreach (['<svg', '<html', '<!doctype html', '<script', '<?php', '<?xml', '<iframe', '<body'] as $marker) {
+            if (str_contains($head, $marker)) throw $notAllowed;
+        }
+    }
+    if ($isAdmin) return;
+    if (!isset(EXTENSION_CONTENT[$ext])) {
+        throw new ApiError('validation', "$label kan inte läggas in. Du kan lägga in foton, PDF, Word och Excel.");
+    }
+    if (!in_array($content, EXTENSION_CONTENT[$ext], true)) {
+        throw new ApiError('validation', "$label är inte en riktig " . strtoupper($ext) . "-fil och kan inte läggas in.");
+    }
+    // txt: ska vara ren text
+    if ($ext === 'txt' && str_contains((string) @file_get_contents($tmpPath, false, null, 0, 8192), "\0")) throw $notAllowed;
 }
 
 function upload_limit_text(): string
@@ -72,7 +123,7 @@ function upload_limit_text(): string
 // Filerna kommer som multipart (fältet files[]). Alla filer kontrolleras innan någon sparas.
 function api_add_project_documents(string $projectId): array
 {
-    require_admin();
+    $me = require_user();
     visible_project($projectId);
 
     // Överskrids post_max_size tömmer PHP både $_POST och $_FILES utan att säga något
@@ -102,6 +153,7 @@ function api_add_project_documents(string $projectId): array
         if ($x['error'] !== UPLOAD_ERR_OK) throw new ApiError('storage', "$label kunde inte laddas upp. Försök igen.");
         if ($x['size'] <= 0) throw new ApiError('validation', "$label är tom.");
         if (!is_uploaded_file($x['tmp'])) throw new ApiError('validation', "$label kunde inte läsas.");
+        assert_allowed_file($x['name'], $x['tmp'], $me['role'] === 'admin');
     }
 
     $now = now_ms();
@@ -118,6 +170,8 @@ function api_add_project_documents(string $projectId): array
             'type' => detect_type(document_path($docId), $x['type']),
             'size' => $x['size'],
             'addedAt' => $now,
+            'addedBy' => $me['id'],
+            'addedByName' => (string) ($me['name'] ?? ''),
         ];
     }
     $project = find_project($projectId);
@@ -129,11 +183,16 @@ function api_add_project_documents(string $projectId): array
 
 function api_delete_project_document(string $projectId, string $documentId): array
 {
-    require_admin();
-    $project = find_project($projectId);
-    if (!$project) throw not_found('Projektet');
+    $me = require_user();
+    $project = visible_project($projectId);
+    $doc = null;
+    foreach ($project['documents'] as $d) if ($d['id'] === $documentId) $doc = $d;
+    if (!$doc) throw not_found('Dokumentet');
+    // Medarbetare får bara ta bort det de själva lagt in, så att ingen råkar radera en ritning. Admin får ta bort allt.
+    if ($me['role'] !== 'admin' && ($doc['addedBy'] ?? null) !== $me['id']) {
+        throw new ApiError('forbidden', 'Du kan bara ta bort filer som du själv har lagt in.');
+    }
     $remaining = array_values(array_filter($project['documents'], static fn (array $d): bool => $d['id'] !== $documentId));
-    if (count($remaining) === count($project['documents'])) throw not_found('Dokumentet');
     db()->prepare('UPDATE projects SET documents = ?, updated_at = ? WHERE id = ?')
         ->execute([json_encode($remaining, JSON_UNESCAPED_UNICODE), now_ms(), $projectId]);
     @unlink(document_path($documentId));
@@ -148,7 +207,7 @@ function api_send_project_document(string $projectId, string $documentId): never
     foreach ($project['documents'] as $d) if ($d['id'] === $documentId) $doc = $d;
     if (!$doc) throw not_found('Dokumentet');
     $path = document_path($documentId);
-    if (!is_file($path)) throw new ApiError('not-found', 'Filen finns inte på servern. Be administratören lägga in den igen.');
+    if (!is_file($path)) throw new ApiError('not-found', 'Filen finns inte på servern. Be den som lade in den att lägga in den igen.');
 
     $type = in_array($doc['type'], VIEWABLE_TYPES, true) ? $doc['type'] : 'application/octet-stream';
     $encoded = rawurlencode($doc['name']);

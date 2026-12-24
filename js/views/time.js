@@ -499,8 +499,8 @@ export async function render(container, ctx) {
           </span>`
         : ""}
       <a class="place-info__item" href="#/projekt/projekt/${p.id}">${icon("file", 16)}${documents
-        ? `Beskrivning och ${plural(documents, "dokument", "dokument")}`
-        : "Mer om projektet"}</a>
+        ? `Lägg till foto · ${plural(documents, "fil", "filer")} på projektet`
+        : "Lägg till foto eller läs mer om projektet"}</a>
     </div>`;
   }
 

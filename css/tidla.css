@@ -2510,6 +2510,82 @@ a.quick {
   overflow-wrap: anywhere;
 }
 
+.doc__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.doc__text .doc__name {
+  flex: none;
+}
+
+.doc__by {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* Foton på projektet: små bilder, skilda från dokumenten */
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.photo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.photo__open {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-field);
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.photo__open:hover {
+  border-color: var(--border-strong);
+}
+
+.photo__open img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+}
+
+.photo__foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.photo__meta {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.photo__delete {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  min-height: 0;
+}
+
 .doc__size {
   flex-shrink: 0;
   font-size: var(--text-sm);

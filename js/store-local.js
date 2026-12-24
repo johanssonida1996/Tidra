@@ -1216,6 +1216,10 @@ export async function deleteProject(id) {
 const FILE_DB = "tidla-files";
 const FILE_STORE = "files";
 export const MAX_DOCUMENT_SIZE = 20 * 1024 * 1024;
+// Samma regler som i api/lib/documents.php
+const EMPLOYEE_EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "pdf", "doc", "docx", "xls", "xlsx", "txt"];
+const BLOCKED_EXTENSIONS = ["svg", "svgz", "html", "htm", "xhtml", "xml", "js", "mjs", "php", "phtml", "phar", "exe", "bat", "cmd", "sh", "htaccess"];
+const fileExtension = (name) => String(name).split(".").slice(1).pop()?.toLowerCase() ?? "";
 let fileDbPromise = null;
 
 const fileStorageError = () =>
@@ -1260,7 +1264,7 @@ function visibleProject(id) {
 
 // files: File-objekt från ett <input type="file">
 export async function addProjectDocuments(projectId, files) {
-  requireAdmin();
+  const me = requireUser();
   visibleProject(projectId);
   const list = [...(files ?? [])];
   if (!list.length) throw new StoreError("validation", "Välj minst en fil.");
@@ -1268,6 +1272,12 @@ export async function addProjectDocuments(projectId, files) {
   if (tooBig) throw new StoreError("validation", `${tooBig.name} är för stor. En fil får vara högst 20 MB.`);
   const empty = list.find((f) => !f.size);
   if (empty) throw new StoreError("validation", `${empty.name} är tom.`);
+  const blocked = list.find((f) => BLOCKED_EXTENSIONS.includes(fileExtension(f.name)));
+  if (blocked) throw new StoreError("validation", `${blocked.name} kan inte läggas in (den här filtypen är inte tillåten).`);
+  const notAllowed = me.role !== "admin" && list.find((f) => !EMPLOYEE_EXTENSIONS.includes(fileExtension(f.name)));
+  if (notAllowed) {
+    throw new StoreError("validation", `${notAllowed.name} kan inte läggas in. Du kan lägga in foton, PDF, Word och Excel.`);
+  }
 
   const now = Date.now();
   const added = list.map((f) => ({
@@ -1276,6 +1286,8 @@ export async function addProjectDocuments(projectId, files) {
     type: f.type || "",
     size: f.size,
     addedAt: now,
+    addedBy: me.id,
+    addedByName: me.name ?? "",
   }));
   await fileTransaction("readwrite", (files) => added.forEach((d, i) => files.put(list[i], d.id)));
 
@@ -1293,11 +1305,16 @@ export async function addProjectDocuments(projectId, files) {
 }
 
 export async function deleteProjectDocument(projectId, documentId) {
-  requireAdmin();
+  const me = requireUser();
+  visibleProject(projectId);
   const projects = all("projects");
   const project = projects.find((p) => p.id === projectId);
-  if (!project) throw notFound("Projektet");
-  if (!(project.documents ?? []).some((d) => d.id === documentId)) throw notFound("Dokumentet");
+  const doc = (project.documents ?? []).find((d) => d.id === documentId);
+  if (!doc) throw notFound("Dokumentet");
+  // Medarbetare får bara ta bort det de själva lagt in. Admin får ta bort allt.
+  if (me.role !== "admin" && doc.addedBy !== me.id) {
+    throw new StoreError("forbidden", "Du kan bara ta bort filer som du själv har lagt in.");
+  }
   project.documents = project.documents.filter((d) => d.id !== documentId);
   project.updatedAt = Date.now();
   write("projects", projects);
@@ -1311,7 +1328,7 @@ export async function getProjectDocument(projectId, documentId) {
   const doc = (project.documents ?? []).find((d) => d.id === documentId);
   if (!doc) throw notFound("Dokumentet");
   const blob = await fileTransaction("readonly", (files) => files.get(documentId));
-  if (!blob) throw new StoreError("not-found", "Filen finns inte i den här webbläsaren. Be administratören lägga in den igen.");
+  if (!blob) throw new StoreError("not-found", "Filen finns inte i den här webbläsaren. Be den som lade in den att lägga in den igen.");
   return { name: doc.name, type: doc.type, blob };
 }
 
