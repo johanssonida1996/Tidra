@@ -14,7 +14,7 @@ import {
   field, select, textarea, statusPill, pill, avatar, emptyState, callout, openDialog, confirmDialog, notify,
 } from "../lib/ui.js";
 import { downloadFile } from "../lib/csv.js";
-import { buildTimeCsv, buildMaterialCsv, filenamePart } from "../lib/export.js";
+import { buildTimeCsv, buildSummaryCsv, buildMaterialCsv, filenamePart } from "../lib/export.js";
 import { isAdmin } from "../auth.js";
 import { ALL } from "../routes.js";
 import { allowed } from "./guard.js";
@@ -247,6 +247,7 @@ export async function render(container, ctx) {
           <div class="cluster export-actions">
             <label class="check"><input type="checkbox" data-only-approved ${state.onlyApproved ? raw("checked") : ""} /> Bara godkända</label>
             <button type="button" class="btn btn--primary" data-export-time>${icon("download")}Tid (CSV)</button>
+            <button type="button" class="btn btn--secondary" data-export-summary>${icon("download")}Summering (CSV)</button>
             ${materialsOn
               ? html`<button type="button" class="btn btn--secondary" data-export-material>${icon("download")}${settings.materials.label} (CSV)</button>`
               : ""}
@@ -589,14 +590,31 @@ export async function render(container, ctx) {
     return parts.filter(Boolean).map(filenamePart).filter(Boolean).map((part) => `-${part}`).join("");
   }
 
-  function exportTime() {
+  // Raderna som exporteras: filtren ovan, och nekade bara när man filtrerar på dem – annars kan de faktureras av misstag
+  function exportRows() {
     const matching = filtered().filter((e) => !state.onlyApproved || e.status === "approved");
-    // Nekade rader följer bara med när man filtrerar på dem – annars kan de faktureras av misstag
     const rows = matching.filter((e) => state.status === "rejected" || e.status !== "rejected");
     const skipped = matching.length - rows.length;
     if (!rows.length) {
-      return notify(skipped ? "Alla rader är nekade. Välj status Nekade om du vill exportera dem." : "Det finns inga rader att exportera med de här filtren.", { type: "error" });
+      notify(skipped ? "Alla rader är nekade. Välj status Nekade om du vill exportera dem." : "Det finns inga rader att exportera med de här filtren.", { type: "error" });
+      return null;
     }
+    return { rows, skipped };
+  }
+
+  function exportSummary() {
+    const selected = exportRows();
+    if (!selected) return;
+    const { rows, skipped } = selected;
+    const { filename, content } = buildSummaryCsv({ entries: rows, users: state.users, settings, month: state.month, suffix: exportSuffix() });
+    downloadFile(filename, content);
+    notify(`${filename} är nedladdad${skipped ? ` (${plural(skipped, "nekad rad", "nekade rader")} togs inte med)` : ""}`);
+  }
+
+  function exportTime() {
+    const selected = exportRows();
+    if (!selected) return;
+    const { rows, skipped } = selected;
     const { filename, content } = buildTimeCsv({
       entries: rows, users: state.users, projects: state.projects, customers: state.customers, settings,
       month: state.month, suffix: exportSuffix(),
@@ -657,6 +675,7 @@ export async function render(container, ctx) {
       return;
     }
     if (target.closest("[data-export-time]")) return exportTime();
+    if (target.closest("[data-export-summary]")) return exportSummary();
     if (target.closest("[data-export-material]")) return exportMaterial();
     if (!admin) return;
 

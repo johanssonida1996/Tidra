@@ -32,6 +32,16 @@ function filename(prefix, month, suffix = "") {
   return `${prefix}-${month}${suffix}.csv`;
 }
 
+// Timmar per typ av tid, i samma ordning som i inställningarna
+function sumPerType(entries, settings) {
+  const order = new Map(settings.timeTypes.map((t, i) => [t.id, i]));
+  const hours = new Map();
+  for (const e of entries) hours.set(e.timeTypeId, (hours.get(e.timeTypeId) ?? 0) + e.hours);
+  return [...hours.entries()]
+    .sort(([a], [b]) => (order.get(a) ?? 999) - (order.get(b) ?? 999))
+    .map(([id, total]) => ({ id, name: settings.timeTypes.find((t) => t.id === id)?.name ?? "Okänd typ", hours: Math.round(total * 100) / 100 }));
+}
+
 // Tidsunderlag – en rad per registrering
 export function buildTimeCsv({ entries, users, projects, customers, settings, month, suffix = "" }) {
   const { userById, projectById, customerById, typeById, vehicleById } = lookups({ users, projects, customers, settings });
@@ -77,7 +87,52 @@ export function buildTimeCsv({ entries, users, projects, customers, settings, mo
         STATUS[e.status] ?? e.status,
       ];
     });
+  // Summa per typ under raderna – i kolumnerna Typ av tid och Timmar så att den lätt hittas i Excel
+  const totals = sumPerType(entries, settings);
+  if (totals.length) {
+    const at = (typeCol, hoursCol, values) => header.map((_, i) => (i === 0 ? values[0] : i === 1 ? values[1] : i === typeCol ? values[2] : i === hoursCol ? values[3] : ""));
+    const typeCol = header.indexOf("Typ av tid");
+    const hoursCol = header.indexOf("Timmar");
+    rows.push([], at(typeCol, hoursCol, ["Summa per typ", "", "", ""]));
+    for (const t of totals) rows.push(at(typeCol, hoursCol, ["", "Alla anställda", t.name, t.hours]));
+    rows.push(at(typeCol, hoursCol, ["", "Alla anställda", "Totalt", Math.round(totals.reduce((a, t) => a + t.hours, 0) * 100) / 100]));
+  }
   return { filename: filename("tidla-underlag", month, suffix), content: toCSV(header, rows) };
+}
+
+// Sammanfattning – timmar per datum, anställd och typ av tid, sedan summa per typ (arbete, föräldraledig …).
+// Typerna kommer i samma ordning som i inställningarna.
+export function summaryTable({ entries, users, settings }) {
+  const userById = new Map(users.map((u) => [u.id, u]));
+  const typeOrder = new Map(settings.timeTypes.map((t, i) => [t.id, i]));
+  const typeName = (id) => settings.timeTypes.find((t) => t.id === id)?.name ?? "Okänd typ";
+  const nameOf = (id) => userById.get(id)?.name ?? "Okänd anställd";
+  const round = (n) => Math.round(n * 100) / 100;
+
+  const groups = new Map(); // [datum, anställd, typ] → timmar
+  for (const e of entries) {
+    const key = JSON.stringify([e.date, e.userId, e.timeTypeId]);
+    groups.set(key, (groups.get(key) ?? 0) + e.hours);
+  }
+  const data = [...groups.entries()]
+    .map(([key, hours]) => ({ ...Object.fromEntries(["date", "userId", "typeId"].map((name, i) => [name, JSON.parse(key)[i]])), hours }))
+    .sort((x, y) =>
+      x.date < y.date ? -1 : x.date > y.date ? 1
+        : nameOf(x.userId).localeCompare(nameOf(y.userId), "sv") || (typeOrder.get(x.typeId) ?? 999) - (typeOrder.get(y.typeId) ?? 999))
+    .map((r) => ({ date: r.date, name: nameOf(r.userId), type: typeName(r.typeId), hours: round(r.hours) }));
+  const totals = sumPerType(entries, settings);
+  return { data, totals, total: round(totals.reduce((sum, t) => sum + t.hours, 0)) };
+}
+
+export function buildSummaryCsv({ entries, users, settings, month, suffix = "" }) {
+  const { data, totals, total } = summaryTable({ entries, users, settings });
+  const rows = data.map((r) => [r.date, r.name, r.type, r.hours]);
+  if (totals.length) {
+    rows.push([], ["Summa per typ", "", "", ""]);
+    for (const t of totals) rows.push(["", "Alla anställda", t.name, t.hours]);
+    rows.push(["", "Alla anställda", "Totalt", total]);
+  }
+  return { filename: filename("tidla-summering", month, suffix), content: toCSV(["Datum", "Anställd", "Typ av tid", "Timmar"], rows) };
 }
 
 // Materialuttag – en rad per uttag

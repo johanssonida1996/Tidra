@@ -1,6 +1,6 @@
 // Tester för exportfilerna. Körs med:  node tests/export.test.mjs
 import assert from "node:assert/strict";
-import { buildTimeCsv, buildMaterialCsv } from "../js/lib/export.js";
+import { buildTimeCsv, buildSummaryCsv, buildMaterialCsv } from "../js/lib/export.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -46,7 +46,17 @@ test("tidsfil: rubriker, BOM, semikolon och filnamn", () => {
   const { filename, content } = buildTimeCsv({ entries, users, projects, customers, settings, month: "2026-09" });
   assert.equal(filename, "tidla-underlag-2026-09.csv");
   assert.ok(content.startsWith("﻿Datum;Anställd;Anställningsnummer;Kundnummer;Kund;Projektnummer;Projekt;Typ av tid;Timmar;"));
-  assert.equal(content.split("\r\n").filter(Boolean).length, 4);
+  // rubrik + 3 rader + "Summa per typ" + 3 typer + totalt
+  assert.equal(content.split("\r\n").filter(Boolean).length, 9);
+});
+
+test("tidsfil: summa per typ under raderna, i kolumnerna Typ av tid och Timmar", () => {
+  const lines = buildTimeCsv({ entries, users, projects, customers, settings, month: "2026-09" }).content.split("\r\n");
+  assert.equal(lines[4], "");
+  assert.ok(lines[5].startsWith("Summa per typ;"), lines[5]);
+  assert.equal(lines[6], ";Alla anställda;;;;;;Arbete;7,5;;;;;;;;;;;");
+  assert.equal(lines[8], ";Alla anställda;;;;;;VAB;8;;;;;;;;;;;");
+  assert.equal(lines[9], ";Alla anställda;;;;;;Totalt;17,5;;;;;;;;;;;");
 });
 
 test("tidsfil: sorterad på datum, decimalkomma, restid och fordon", () => {
@@ -73,6 +83,17 @@ test("rader utan projekt (projekt avstängt) får kunden men tomma projektkolumn
     users, projects, customers, month: "2026-09",
   }).content.split("\r\n");
   assert.equal(material[1], "2026-09-24;Maja Medarbetare;100;Brf Almen;;;Spik;;1;kg;;Klar");
+});
+
+test("summering: timmar per datum, anställd och typ, sedan summa per typ", () => {
+  const more = [...entries, { id: "e5", userId: "u1", date: "2026-09-24", hours: 8, projectId: "p1", timeTypeId: "normal", status: "approved" }];
+  const { filename, content } = buildSummaryCsv({ entries: more, users, settings, month: "2026-09", suffix: "-godkanda" });
+  assert.equal(filename, "tidla-summering-2026-09-godkanda.csv");
+  assert.equal(
+    content,
+    ["﻿Datum;Anställd;Typ av tid;Timmar", "2026-09-23;Anna Admin;VAB;8", "2026-09-24;Maja Medarbetare;Arbete;15,5", "2026-09-24;Maja Medarbetare;Övertid – komptid;2", "",
+      "Summa per typ;;;", ";Alla anställda;Arbete;15,5", ";Alla anställda;Övertid – komptid;2", ";Alla anställda;VAB;8", ";Alla anställda;Totalt;25,5", ""].join("\r\n"),
+  );
 });
 
 test("materialfil: kolumner, artikelnummer och status", () => {
