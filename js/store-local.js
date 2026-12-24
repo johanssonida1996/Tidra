@@ -339,6 +339,18 @@ function email(errors, field, value, { required = false } = {}) {
   return result;
 }
 
+// Budgeterad tid i timmar (t.ex. "120" eller "37,5"). Tomt = ingen budget (null).
+function budgetHours(errors, field, value) {
+  const raw = clean(value).replace(",", ".");
+  if (!raw) return null;
+  const hours = Number(raw);
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(raw) || !(hours > 0)) {
+    errors[field] = "Ange antal timmar, till exempel 120 eller 37,5.";
+    return null;
+  }
+  return hours;
+}
+
 // Organisationsnummer: 10 eller 12 siffror, sparas med bindestreck. Tomt är tillåtet.
 function orgNumber(errors, field, value) {
   const raw = clean(value);
@@ -1157,6 +1169,7 @@ export async function saveProject(data) {
     contactPhone: text(errors, "contactPhone", data.contactPhone, { max: 30, label: "Telefon" }),
     contactEmail: email(errors, "contactEmail", data.contactEmail),
     description: text(errors, "description", data.description, { max: 4000, label: "Beskrivningen" }),
+    budgetHours: budgetHours(errors, "budgetHours", data.budgetHours),
     status: ["closed", "upcoming"].includes(data.status) ? data.status : "open",
     reportable: data.reportable === true || data.reportable === "on" || data.reportable === "1",
   };
@@ -1171,6 +1184,19 @@ export async function saveProject(data) {
   else projects.push({ id: newId(), ...record, documents: [], archived: false, createdAt: now, updatedAt: now });
   write("projects", projects);
   return copy(existing ?? projects[projects.length - 1]);
+}
+
+// Projektets tid: budget från start och all registrerad arbetstid (alla anställda, utom avvisad tid och frånvaro).
+// Alla inloggade får läsa summan, även om de bara ser sina egna rader.
+export async function getProjectHours(projectId) {
+  requireUser();
+  const project = all("projects").find((p) => p.id === projectId);
+  if (!project) throw notFound("Projektet");
+  const typeCategory = new Map(settingsRecord().timeTypes.map((t) => [t.id, t.category]));
+  const registered = all("entries")
+    .filter((e) => e.projectId === projectId && e.status !== "rejected" && typeCategory.get(e.timeTypeId) !== "absence")
+    .reduce((sum, e) => sum + e.hours, 0);
+  return { projectId, budgetHours: project.budgetHours ?? null, registeredHours: Math.round(registered * 100) / 100 };
 }
 
 export async function setProjectStatus(id, status) {

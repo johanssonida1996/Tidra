@@ -247,6 +247,10 @@ export async function saveProject(data) {
   return project;
 }
 
+export async function getProjectHours(projectId) {
+  return request("GET", `projects/${enc(projectId)}/hours`);
+}
+
 export async function setProjectStatus(id, status) {
   const project = await request("POST", `projects/${enc(id)}/status`, { body: { status } });
   emitChange("projects");

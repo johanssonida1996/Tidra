@@ -63,6 +63,7 @@ export const {
   deleteCustomer,
   listProjects,
   saveProject,
+  getProjectHours,
   setProjectStatus,
   setProjectArchived,
   deleteProject,

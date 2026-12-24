@@ -73,6 +73,7 @@ try {
         ])],
         ['POST', 'projects', static fn () => api_save_project(null, $body)],
         ['PUT', 'projects/{id}', static fn (string $id) => api_save_project($id, $body)],
+        ['GET', 'projects/{id}/hours', static fn (string $id) => api_project_hours($id)],
         ['POST', 'projects/{id}/status', static fn (string $id) => api_set_project_status($id, (string) ($body['status'] ?? ''))],
         ['POST', 'projects/{id}/archived', static fn (string $id) => api_set_project_archived($id, (bool) ($body['archived'] ?? false))],
         ['DELETE', 'projects/{id}', static function (string $id) { api_delete_project($id); return ['ok' => true]; }],

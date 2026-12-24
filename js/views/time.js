@@ -127,6 +127,7 @@ export async function render(container, ctx) {
     tripTouched: false, // användaren har själv öppnat eller stängt Resa
     materialOpen: false,
     dayMaterials: [],
+    hoursProjectId: null, // projektet kortet Projektets tid visar när formuläret är tomt (efter Spara)
     dirty: false, // något är ifyllt som inte är sparat
     form: emptyForm(),
     material: emptyMaterial(),
@@ -235,6 +236,7 @@ export async function render(container, ctx) {
         </div>
         <aside class="time-layout__aside" aria-label="Översikt">
           <section class="card stack only-desktop" aria-labelledby="time-today-title" data-today></section>
+          <section class="card stack only-desktop" aria-labelledby="time-project-title" data-project-hours hidden></section>
           <section class="card stack" aria-labelledby="time-quick-title" data-quick></section>
         </aside>
       </div>
@@ -404,6 +406,82 @@ export async function render(container, ctx) {
             <span>${planned ? `${percent} %` : ""}</span>
           </div>
         </div>
+      `,
+    );
+  }
+
+  /* ---------- Projektets tid ---------- */
+
+  // Budget från start, registrerat och kvar för projektet som är valt i formuläret.
+  // Summan gäller alla anställda och hämtas på nytt varje gång tid sparas eller projektet byts.
+  let projectHoursSeq = 0;
+  let hoursView = null; // det kortet visar just nu, så att raden i formuläret kan ritas om direkt
+
+  // Mobilen: en rad direkt under projektvalet, "30,25 av 40 h · 9,75 h kvar"
+  function hoursLine() {
+    if (!hoursView) return "";
+    const { used, budget } = hoursView;
+    const text = !budget
+      ? `${formatHoursUnit(used)} registrerat på projektet`
+      : used > budget
+        ? `${formatHours(used)} av ${formatHoursUnit(budget)} · ${formatHoursUnit(used - budget)} över budget`
+        : `${formatHours(used)} av ${formatHoursUnit(budget)} · ${formatHoursUnit(budget - used)} kvar`;
+    return html`<p class="project-hours-line only-mobile ${budget && used > budget ? "project-hours-line--over" : ""}" role="status">${icon("clock", 16)}<span>${text}</span></p>`;
+  }
+
+  async function renderProjectHours() {
+    const slot = $("[data-project-hours]");
+    const placeless = isPlaceless(state.form.timeTypeId);
+    const project = withProjects && !placeless ? projectById(state.form.projectId || state.hoursProjectId) : null;
+    const seq = ++projectHoursSeq;
+    if (!project) {
+      hoursView = null;
+      slot.hidden = true;
+      setHTML($("[data-project-hours-line]"), "");
+      return;
+    }
+    let data;
+    try {
+      data = await store.getProjectHours(project.id);
+    } catch {
+      if (seq === projectHoursSeq) {
+        hoursView = null;
+        slot.hidden = true;
+        setHTML($("[data-project-hours-line]"), "");
+      }
+      return;
+    }
+    if (seq !== projectHoursSeq) return; // ett nyare val har tagit över
+    const { budgetHours: budget, registeredHours: used } = data;
+    hoursView = { used, budget };
+    setHTML($("[data-project-hours-line]"), hoursLine());
+    const left = budget ? budget - used : null;
+    const over = left !== null && left < 0;
+    const percent = budget ? Math.min(100, Math.round((used / budget) * 100)) : 0;
+    slot.hidden = false;
+    setHTML(
+      slot,
+      html`
+        <h2 class="card__title" id="time-project-title">Projektets tid</h2>
+        <p class="text-small text-muted">${project.projectNo} · ${project.name}</p>
+        <div class="stats">
+          <div class="stat"><span class="stat__label">Registrerat</span><span class="stat__value">${formatHoursUnit(used)}</span></div>
+          ${budget
+            ? html`<div class="stat ${over ? "stat--pink" : ""}"><span class="stat__label">${over ? "Över budget" : "Kvar"}</span><span class="stat__value">${formatHoursUnit(Math.abs(left))}</span></div>`
+            : ""}
+        </div>
+        ${budget
+          ? html`<div class="stack stack--s">
+              <div class="progress" role="progressbar" aria-label="Registrerat av projektets budget"
+                aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${formatHours(used)} av ${formatHours(budget)} timmar">
+                <div class="progress__bar" style="width: ${percent}%"></div>
+              </div>
+              <div class="split text-small text-muted">
+                <span>av ${formatHoursUnit(budget)} budgeterat från start</span>
+                <span>${Math.round((used / budget) * 100)} %</span>
+              </div>
+            </div>`
+          : html`<p class="text-small text-muted">Ingen budget är satt för projektet.</p>`}
       `,
     );
   }
@@ -716,7 +794,7 @@ export async function render(container, ctx) {
                   }),
                 }) : ""}
               </div>
-              ${withProjects ? html`<div data-project-info>${projectInfo(projectById(f.projectId))}</div>` : ""}
+              ${withProjects ? html`<div data-project-info>${projectInfo(projectById(f.projectId))}</div><div data-project-hours-line>${hoursLine()}</div>` : ""}
               `}
 
               <div class="field" ${range ? raw("hidden") : ""}>
@@ -934,6 +1012,7 @@ export async function render(container, ctx) {
   function rerenderForm() {
     const focusedName = document.activeElement?.name;
     renderForm();
+    renderProjectHours();
     if (focusedName) $(`[data-time-form] [name="${focusedName}"]`)?.focus();
   }
 
@@ -1096,6 +1175,7 @@ export async function render(container, ctx) {
     // Resa öppnas automatiskt för den som brukar resa – om man inte själv har valt
     if (!state.editing && !state.tripTouched) state.tripOpen = latestHadTrip() || hasTrip(state.form);
     renderForm();
+    renderProjectHours();
     renderList();
     renderMaterialList();
     renderRejected();
@@ -1292,6 +1372,8 @@ export async function render(container, ctx) {
       history.replaceState(null, "", hashFor(movedTo));
     }
     state.editing = null;
+    // Kortet Projektets tid ligger kvar på projektet man nyss sparade på, tills man väljer ett annat
+    if (withEntry && f.projectId && !isPlaceless(f.timeTypeId)) state.hoursProjectId = f.projectId;
     state.form = emptyForm(); state.dirty = false;
     state.tripTouched = false;
     state.workOpen = true;
@@ -1416,6 +1498,7 @@ export async function render(container, ctx) {
     }
 
     if (target.closest("[data-clear]") || target.closest("[data-cancel-edit]")) {
+      state.hoursProjectId = null;
       state.editing = null;
       state.form = emptyForm(); state.dirty = false;
       state.material = emptyMaterial();
@@ -1424,6 +1507,7 @@ export async function render(container, ctx) {
       state.tripTouched = false;
       state.tripOpen = latestHadTrip();
       renderForm();
+      renderProjectHours();
       renderList();
       $("#time-type")?.focus();
       return;
@@ -1523,11 +1607,13 @@ export async function render(container, ctx) {
     if (!target.closest("[data-time-form]")) return;
     state.dirty = true;
     readForm();
-    if (target.name === "customerId") state.form.projectId = "";
+    if (target.name === "customerId") { state.form.projectId = ""; state.hoursProjectId = null; }
+    if (target.name === "projectId") state.hoursProjectId = target.value || null;
     if (target.name === "timeTypeId") state.form.hours = null; // ny förifylld tid för typen
     if (["customerId", "timeTypeId", "to", "vehicleTypeId", "vehicleBasis", MATERIAL_FIELDS.articleId].includes(target.name)) rerenderForm();
     else updateSummaries();
     if (target.name === "projectId") {
+      renderProjectHours();
       const slot = container.querySelector("[data-project-info]");
       if (slot) setHTML(slot, projectInfo(projectById(target.value)));
     }

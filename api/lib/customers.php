@@ -119,6 +119,7 @@ function project_from_row(array $r): array
         'contactPhone' => $r['contact_phone'],
         'contactEmail' => $r['contact_email'],
         'description' => $r['description'],
+        'budgetHours' => isset($r['budget_hours']) ? (float) $r['budget_hours'] : null,
         'status' => $r['status'],
         'reportable' => !array_key_exists('reportable', $r) || (int) $r['reportable'] === 1,
         'closedAt' => $r['closed_at'],
@@ -197,6 +198,12 @@ function api_save_project(?string $id, array $data): array
     $contactPhone = v_text($errors, 'contactPhone', $data['contactPhone'] ?? '', false, 30, 'Telefon');
     $contactEmail = v_email($errors, 'contactEmail', $data['contactEmail'] ?? '');
     $description = v_text($errors, 'description', $data['description'] ?? '', false, 4000, 'Beskrivningen');
+    $budgetRaw = str_replace(',', '.', clean($data['budgetHours'] ?? ''));
+    $budgetHours = null;
+    if ($budgetRaw !== '') {
+        if (!preg_match('/^\d{1,6}(\.\d{1,2})?$/', $budgetRaw) || (float) $budgetRaw <= 0) $errors['budgetHours'] = 'Ange antal timmar, till exempel 120 eller 37,5.';
+        else $budgetHours = (float) $budgetRaw;
+    }
     $status = in_array($data['status'] ?? null, ['closed', 'upcoming'], true) ? $data['status'] : 'open';
     $reportable = in_array($data['reportable'] ?? null, [true, 1, '1', 'on', 'true'], true) ? 1 : 0;
     if ($projectNo !== '') {
@@ -213,15 +220,31 @@ function api_save_project(?string $id, array $data): array
     $pdo = db();
     if ($existing) {
         $pdo->prepare('UPDATE projects SET customer_id = ?, project_no = ?, name = ?, address = ?, contact_name = ?, contact_phone = ?,
-            contact_email = ?, description = ?, status = ?, reportable = ?, closed_at = ?, updated_at = ? WHERE id = ?')
-            ->execute([$customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $reportable, $closedAt, $now, $id]);
+            contact_email = ?, description = ?, budget_hours = ?, status = ?, reportable = ?, closed_at = ?, updated_at = ? WHERE id = ?')
+            ->execute([$customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $budgetHours, $status, $reportable, $closedAt, $now, $id]);
         return find_project($id);
     }
     $newId = new_id();
     $pdo->prepare('INSERT INTO projects (id, customer_id, project_no, name, address, contact_name, contact_phone, contact_email,
-        description, status, reportable, closed_at, documents, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)')
-        ->execute([$newId, $customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $reportable, $closedAt, '[]', $now, $now]);
+        description, budget_hours, status, reportable, closed_at, documents, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)')
+        ->execute([$newId, $customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $budgetHours, $status, $reportable, $closedAt, '[]', $now, $now]);
     return find_project($newId);
+}
+
+// Projektets tid: budget och all registrerad arbetstid (alla anställda, utom avvisad tid och frånvaro).
+// Alla inloggade får läsa summan, även om de bara ser sina egna rader.
+function api_project_hours(string $id): array
+{
+    require_user();
+    $project = find_project($id);
+    if (!$project) throw not_found('Projektet');
+    $absence = [];
+    foreach (settings_record()['timeTypes'] as $t) if ($t['category'] === 'absence') $absence[] = $t['id'];
+    $stmt = db()->prepare("SELECT time_type_id, hours FROM entries WHERE project_id = ? AND status <> 'rejected'");
+    $stmt->execute([$id]);
+    $sum = 0.0;
+    foreach ($stmt->fetchAll() as $r) if (!in_array($r['time_type_id'], $absence, true)) $sum += (float) $r['hours'];
+    return ['projectId' => $id, 'budgetHours' => $project['budgetHours'], 'registeredHours' => round($sum, 2)];
 }
 
 function api_set_project_status(string $id, string $status): array

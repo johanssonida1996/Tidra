@@ -188,6 +188,8 @@ function ensure_project_columns(PDO $pdo, bool $sqlite): void
         foreach ($pdo->query('SHOW COLUMNS FROM projects') as $c) $have[] = $c['Field'];
     }
     if (!in_array('reportable', $have, true)) $pdo->exec('ALTER TABLE projects ADD COLUMN reportable INT NOT NULL DEFAULT 1');
+    // Budgeterad tid i timmar (NULL = ingen budget)
+    if (!in_array('budget_hours', $have, true)) $pdo->exec('ALTER TABLE projects ADD COLUMN budget_hours DOUBLE NULL');
 }
 
 function new_id(): string

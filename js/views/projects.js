@@ -7,7 +7,7 @@
 import * as store from "../store.js";
 import { html, setHTML, raw } from "../lib/html.js";
 import { icon } from "../lib/icons.js";
-import { plural, nextNumber } from "../lib/format.js";
+import { plural, nextNumber, formatHours } from "../lib/format.js";
 import {
   field, input, select, textarea, statusPill, emptyState, openDialog, confirmDialog, notify, callout,
 } from "../lib/ui.js";
@@ -598,6 +598,13 @@ export async function render(container, ctx) {
           optional: true,
           help: "Medarbetarna kan öppna adressen i kartan.",
           control: input({ id: "pj-address", name: "address", value: p.address, autocomplete: "off", help: true }),
+        })}
+        ${field({
+          id: "pj-budget",
+          label: "Budgeterad tid (timmar)",
+          optional: true,
+          help: "Medarbetarna ser hur mycket som är registrerat och hur mycket som är kvar.",
+          control: input({ id: "pj-budget", name: "budgetHours", value: p.budgetHours ? formatHours(p.budgetHours) : "", inputmode: "decimal", autocomplete: "off", help: true }),
         })}
         ${field({
           id: "pj-status",
