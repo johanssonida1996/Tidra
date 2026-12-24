@@ -322,6 +322,7 @@ const STATUS = {
   active: ["Aktiv", "success", "check"],
   inactive: ["Inaktiv", "draft", "minus"],
   open: ["Pågående", "progress", "clock"],
+  upcoming: ["Kommande", "pending", "clock"],
   closed: ["Avslutat", "done", "check"],
   archived: ["Arkiverad", "draft", "archive"],
   new: ["Ny", "pending", "box"],

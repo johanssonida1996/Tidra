@@ -136,6 +136,7 @@ export async function render(container, ctx) {
                     value: state.status,
                     options: [
                       { value: "open", label: "Pågående" },
+                      { value: "upcoming", label: "Kommande" },
                       { value: "closed", label: "Avslutade" },
                       { value: "all", label: "Alla" },
                     ],
@@ -609,10 +610,12 @@ export async function render(container, ctx) {
             help: true,
             options: [
               { value: "open", label: "Pågående" },
+              { value: "upcoming", label: "Kommande" },
               { value: "closed", label: "Avslutat" },
             ],
           }),
         })}
+        <label class="check span-all"><input type="checkbox" name="reportable" value="1" ${p.reportable === false ? "" : raw("checked")} /> Projektet går att välja i tidrapporten</label>
       </div>
       <fieldset class="fieldset">
         <legend class="field__label">Kontakt på plats</legend>
@@ -648,6 +651,14 @@ export async function render(container, ctx) {
     `;
 
     await openDialog({
+      onOpen: ({ form }) => {
+        // Kommande jobb rapporteras sällan på än – bocka ur rutan; när jobbet blir pågående bockas den i igen.
+        // Admin kan alltid ändra rutan manuellt efteråt.
+        form.elements.status?.addEventListener("change", (e) => {
+          if (e.target.value === "upcoming") form.elements.reportable.checked = false;
+          else if (e.target.value === "open") form.elements.reportable.checked = true;
+        });
+      },
       title: project ? `Redigera ${p.projectNo} · ${p.name}` : "Nytt projekt",
       wide: true,
       body,

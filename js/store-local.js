@@ -1108,7 +1108,7 @@ function customerIdOf(row, projects) {
 }
 
 function isSelectableProject(project, customers) {
-  if (!project || project.archived || project.status !== "open") return false;
+  if (!project || project.archived || project.status === "closed" || project.reportable === false) return false;
   const customer = customers.find((c) => c.id === project.customerId);
   return Boolean(customer) && !customer.archived;
 }
@@ -1157,7 +1157,8 @@ export async function saveProject(data) {
     contactPhone: text(errors, "contactPhone", data.contactPhone, { max: 30, label: "Telefon" }),
     contactEmail: email(errors, "contactEmail", data.contactEmail),
     description: text(errors, "description", data.description, { max: 4000, label: "Beskrivningen" }),
-    status: data.status === "closed" ? "closed" : "open",
+    status: ["closed", "upcoming"].includes(data.status) ? data.status : "open",
+    reportable: data.reportable === true || data.reportable === "on" || data.reportable === "1",
   };
   if (record.projectNo && projects.some((p) => p.id !== data.id && lower(p.projectNo) === record.projectNo.toLowerCase())) {
     errors.projectNo = "Projektnumret används redan.";
@@ -1174,7 +1175,7 @@ export async function saveProject(data) {
 
 export async function setProjectStatus(id, status) {
   requireAdmin();
-  if (!["open", "closed"].includes(status)) throw new StoreError("validation", "Okänd status.");
+  if (!["open", "closed", "upcoming"].includes(status)) throw new StoreError("validation", "Okänd status.");
   const projects = all("projects");
   const project = projects.find((p) => p.id === id);
   if (!project) throw notFound("Projektet");

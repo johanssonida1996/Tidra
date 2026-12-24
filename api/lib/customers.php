@@ -120,6 +120,7 @@ function project_from_row(array $r): array
         'contactEmail' => $r['contact_email'],
         'description' => $r['description'],
         'status' => $r['status'],
+        'reportable' => !array_key_exists('reportable', $r) || (int) $r['reportable'] === 1,
         'closedAt' => $r['closed_at'],
         'documents' => json_decode($r['documents'] ?: '[]', true) ?: [],
         'archived' => (int) $r['archived'] === 1,
@@ -149,7 +150,7 @@ function customer_by_id(array $customers, ?string $id): ?array
 
 function is_selectable_project(array $project, array $customers): bool
 {
-    if ($project['archived'] || $project['status'] !== 'open') return false;
+    if ($project['archived'] || $project['status'] === 'closed' || !$project['reportable']) return false;
     $customer = customer_by_id($customers, $project['customerId']);
     return $customer !== null && !$customer['archived'];
 }
@@ -196,7 +197,8 @@ function api_save_project(?string $id, array $data): array
     $contactPhone = v_text($errors, 'contactPhone', $data['contactPhone'] ?? '', false, 30, 'Telefon');
     $contactEmail = v_email($errors, 'contactEmail', $data['contactEmail'] ?? '');
     $description = v_text($errors, 'description', $data['description'] ?? '', false, 4000, 'Beskrivningen');
-    $status = ($data['status'] ?? null) === 'closed' ? 'closed' : 'open';
+    $status = in_array($data['status'] ?? null, ['closed', 'upcoming'], true) ? $data['status'] : 'open';
+    $reportable = in_array($data['reportable'] ?? null, [true, 1, '1', 'on', 'true'], true) ? 1 : 0;
     if ($projectNo !== '') {
         foreach ($projects as $p) {
             if ($p['id'] !== $id && lower($p['projectNo']) === mb_strtolower($projectNo)) {
@@ -211,21 +213,21 @@ function api_save_project(?string $id, array $data): array
     $pdo = db();
     if ($existing) {
         $pdo->prepare('UPDATE projects SET customer_id = ?, project_no = ?, name = ?, address = ?, contact_name = ?, contact_phone = ?,
-            contact_email = ?, description = ?, status = ?, closed_at = ?, updated_at = ? WHERE id = ?')
-            ->execute([$customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $closedAt, $now, $id]);
+            contact_email = ?, description = ?, status = ?, reportable = ?, closed_at = ?, updated_at = ? WHERE id = ?')
+            ->execute([$customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $reportable, $closedAt, $now, $id]);
         return find_project($id);
     }
     $newId = new_id();
     $pdo->prepare('INSERT INTO projects (id, customer_id, project_no, name, address, contact_name, contact_phone, contact_email,
-        description, status, closed_at, documents, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)')
-        ->execute([$newId, $customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $closedAt, '[]', $now, $now]);
+        description, status, reportable, closed_at, documents, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)')
+        ->execute([$newId, $customer['id'], $projectNo, $name, $address, $contactName, $contactPhone, $contactEmail, $description, $status, $reportable, $closedAt, '[]', $now, $now]);
     return find_project($newId);
 }
 
 function api_set_project_status(string $id, string $status): array
 {
     require_admin();
-    if (!in_array($status, ['open', 'closed'], true)) throw new ApiError('validation', 'Okänd status.');
+    if (!in_array($status, ['open', 'closed', 'upcoming'], true)) throw new ApiError('validation', 'Okänd status.');
     if (!find_project($id)) throw not_found('Projektet');
     db()->prepare('UPDATE projects SET status = ?, closed_at = ?, updated_at = ? WHERE id = ?')
         ->execute([$status, $status === 'closed' ? today_iso() : null, now_ms(), $id]);

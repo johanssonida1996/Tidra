@@ -147,6 +147,7 @@ function ensure_schema(PDO $pdo, bool $sqlite): void
         created_at BIGINT NOT NULL
     )$engine");
     ensure_entry_columns($pdo, $sqlite);
+    ensure_project_columns($pdo, $sqlite);
     // Index gör sökningarna snabba när det finns många rader. Misslyckas de är det ofarligt – bara långsammare.
     foreach (['entries_user_date ON entries (user_id, entry_date)', 'entries_project ON entries (project_id)'] as $index) {
         try {
@@ -175,6 +176,18 @@ function ensure_entry_columns(PDO $pdo, bool $sqlite): void
     foreach ($wanted as $name => $type) {
         if (!in_array($name, $have, true)) $pdo->exec("ALTER TABLE entries ADD COLUMN $name $type");
     }
+}
+
+// Kryssrutan "Får tidrapporteras" på projekt. Äldre databaser får kolumnen första gången; befintliga projekt förblir valbara.
+function ensure_project_columns(PDO $pdo, bool $sqlite): void
+{
+    $have = [];
+    if ($sqlite) {
+        foreach ($pdo->query('PRAGMA table_info(projects)') as $c) $have[] = $c['name'];
+    } else {
+        foreach ($pdo->query('SHOW COLUMNS FROM projects') as $c) $have[] = $c['Field'];
+    }
+    if (!in_array('reportable', $have, true)) $pdo->exec('ALTER TABLE projects ADD COLUMN reportable INT NOT NULL DEFAULT 1');
 }
 
 function new_id(): string
